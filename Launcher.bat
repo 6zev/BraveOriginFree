@@ -16,7 +16,11 @@ title Brave Origin Free
 color 0B
 
 set "APP_DIR=%~dp0"
-set "PS=powershell -NoProfile -ExecutionPolicy Bypass -File "%APP_DIR%src\bof.ps1""
+REM Never put quotes inside a `set "VAR=value"` pair: the closing quote ends the
+REM value there and the rest is truncated. Keep the script path separate.
+set "BOF_PS1=%APP_DIR%src\bof.ps1"
+
+if not exist "%BOF_PS1%" goto :nofiles
 
 if /I "%~1"=="--status" goto :status
 if /I "%~1"=="--seed"   goto :seed
@@ -24,19 +28,29 @@ if /I "%~1"=="--help"   goto :help
 if /I "%~1"=="-?"       goto :help
 
 REM Default: silent launch (no console flash, browser starts in ~0.5s).
-%PS% -Action launch -Quiet
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action launch -Quiet
 exit /b %ERRORLEVEL%
 
 :status
-%PS% -Action status
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action status
 pause
 exit /b 0
 
 :seed
-%PS% -Action seed
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action seed
 exit /b 0
 
 :help
-%PS% -Action help
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action help
 pause
 exit /b 0
+
+:nofiles
+echo.
+echo  [!] src\bof.ps1 not found next to this file.
+echo  [!] Extract the whole ZIP, then run install.bat first.
+echo.
+echo  looked in: "%BOF_PS1%"
+echo.
+pause
+exit /b 1

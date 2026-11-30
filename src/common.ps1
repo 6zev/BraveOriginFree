@@ -279,7 +279,13 @@ function Get-BofProcessList {
     foreach ($n in $Names) {
         $found += @(Get-Process -Name $n -ErrorAction SilentlyContinue)
     }
-    return @($found | Where-Object { $null -ne $_ })
+    # Build in a variable, then emit with the unary comma: a pipeline
+    # that yields nothing returns $null and .Count on $null throws
+    # under StrictMode, while ,@(...) would NEST an array result and
+    # pin .Count to 1. Assign first, then ,$arr - empty stays empty.
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($proc in $found) { if ($null -ne $proc) { $list.Add($proc) } }
+    return ,$list.ToArray()
 }
 
 function Test-BofRunning { return ((Get-BofProcessList).Count -gt 0) }
@@ -417,17 +423,20 @@ function New-BofMasterPreferences {
         }
         bookmark_bar = [ordered]@{ show_on_all_tabs = [bool]$d.BookmarkBarShown }
         pinned_tabs  = @($d.PinnedTabs)
+        # Cast every value: a bare $false/$true inside an [ordered] hash can
+        # serialise as null, and Chromium then sees a missing key instead of
+        # the flag it needs.
         distribution = [ordered]@{
-            import_bookmarks        = false
-            import_history          = false
-            import_search_engine    = false
-            do_not_create_desktop_shortcut = true
-            do_not_create_quick_launch_shortcut = true
-            make_chrome_default     = false
-            make_chrome_default_for_user = false
-            suppress_first_run_default_browser_prompt = true
-            skip_first_run_ui       = true
-            show_welcome_page       = false
+            import_bookmarks        = [bool]$false
+            import_history          = [bool]$false
+            import_search_engine    = [bool]$false
+            do_not_create_desktop_shortcut = [bool]$true
+            do_not_create_quick_launch_shortcut = [bool]$true
+            make_chrome_default     = [bool]$false
+            make_chrome_default_for_user = [bool]$false
+            suppress_first_run_default_browser_prompt = [bool]$true
+            skip_first_run_ui       = [bool]$true
+            show_welcome_page       = [bool]$false
         }
     }
     if ($search.Count -gt 0) { $mp['search'] = $search }
@@ -462,18 +471,25 @@ function Set-BofProfileSeed {
 
     if (-not $d.ResetGuard) { return [pscustomobject]$report }
 
-    foreach ($dir in @($p.DataDir, $p.ProfileDir)) {
-        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    # Only data\ itself. Creating data\User Data here would make a brand-new
+    # profile look "existing" on the next launch and hide a real path move.
+    if (-not (Test-Path -LiteralPath $p.DataDir)) {
+        New-Item -ItemType Directory -Path $p.DataDir -Force | Out-Null
     }
 
     $changed = Test-BofPathChanged -RootDir $p.RootDir
     $report.PathChanged = ($changed -eq $true)
 
+    # Decide BEFORE writing anything: Set-BofActivation / New-BofMasterPreferences
+    # create data\ and data\User Data as a side effect, so testing the profile
+    # afterwards always reports "new" and re-seeds on every single launch.
+    $firstRun  = Join-Path $p.DataDir 'First Run'
+    $needsSeed = ($changed -eq $true) -or
+                 (-not (Test-Path -LiteralPath $p.ProfileDir)) -or
+                 (-not (Test-Path -LiteralPath (Join-Path $p.ProfileDir 'Preferences')))
+
     $report.ActivationOk = [bool](Set-BofActivation -RootDir $p.RootDir)
     $report.MasterPrefs  = New-BofMasterPreferences -RootDir $p.RootDir
-
-    $firstRun = Join-Path $p.DataDir 'First Run'
-    $needsSeed = ($changed -eq $true) -or (-not (Test-Path -LiteralPath $p.ProfileDir)) -or (-not (Test-Path -LiteralPath (Join-Path $p.ProfileDir 'Preferences')))
 
     if ($needsSeed) {
         # 'First Run' tells Chromium to apply master_preferences to the profile
@@ -528,7 +544,7 @@ function Get-BofShieldsState {
 
     $dirs = @(Get-ChildItem -LiteralPath $p.DataDir -Recurse -Directory -ErrorAction SilentlyContinue |
               Where-Object { $_.Name -match 'adblock|ad_block' -or $_.FullName -match '\\adblock' })
-    $result.ComponentDirs = $dirs.Count
+    $result.ComponentDirs = @($dirs).Count
     $result.Paths = @($dirs | ForEach-Object { $_.FullName })
     $result.ListFiles = @(Get-ChildItem -LiteralPath $p.DataDir -Recurse -File -ErrorAction SilentlyContinue |
                           Where-Object { $_.FullName -match 'adblock' }).Count
@@ -539,7 +555,9 @@ function Get-BofShieldsState {
 function Get-BofLaunchersWithBadFlag {
     param([string]$RootDir)
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    $names = @('Launcher.bat', 'run.bat', 'Launch.bat', 'install.bat', 'src\common.ps1')
+    # Only files that actually build a command line. Scanning this file
+    # matches the flag inside its own comment and reports a false BROKEN.
+    $names = @('Launcher.bat', 'run.bat', 'Launch.bat', 'install.bat')
     $hits = @()
     foreach ($n in $names) {
         $f = Join-Path $p.RootDir $n
@@ -547,7 +565,9 @@ function Get-BofLaunchersWithBadFlag {
             if ((Get-Content -LiteralPath $f -Raw) -match '--disable-component-update') { $hits += $n }
         }
     }
-    return $hits
+    # Unary comma keeps an empty result a real (empty) array.
+    $out = [object[]]$hits
+    return ,$out
 }
 
 Write-Verbose ("[bof] common loaded from {0}" -f $PSCommandPath)

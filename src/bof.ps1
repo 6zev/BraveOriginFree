@@ -119,7 +119,7 @@ function Show-BofStatus {
     Write-Host ''
     Write-Host ' Shields' -ForegroundColor Cyan
     Write-Host ("   adblock cache {0} ({1} files)" -f $(if ($sh.CacheOk) { 'present' } else { 'empty' }), $sh.ListFiles) -ForegroundColor Gray
-    if ($bad.Count -gt 0) { Write-Host ("   [!] --disable-component-update in: {0}" -f ($bad -join ', ')) -ForegroundColor Yellow }
+    if (@($bad).Count -gt 0) { Write-Host ("   [!] --disable-component-update in: {0}" -f ($bad -join ', ')) -ForegroundColor Yellow }
     Write-Host ''
     Write-Host ' Settings policies' -ForegroundColor Cyan
     if ($pol) {

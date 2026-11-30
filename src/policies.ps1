@@ -61,6 +61,9 @@ $here = $PSScriptRoot
 
 $POLICY_KEY = 'SOFTWARE\Policies\BraveSoftware\Brave'
 
+# True on Windows (Windows PowerShell has no $IsWindows).
+$script:BofOnWindows = if (Test-Path Variable:\IsWindows) { [bool]$IsWindows } else { $true }
+
 # Every value this script may own. Removal is restricted to this list so an
 # admin-set policy on the same machine is never damaged.
 $OWNED_VALUES = @(
@@ -123,7 +126,9 @@ function Get-BofPolicyDse {
     $preset = $null
     if ($DSE_PRESETS.ContainsKey($id.ToLowerInvariant())) { $preset = $DSE_PRESETS[$id.ToLowerInvariant()] }
 
-    $url = if ($preset -and $preset.Url) { $preset.Url } else { $d.DefaultSearchEngineSearchUrl }
+    # Hashtable key access on a missing key throws under StrictMode 2.0;
+    # 'brave' intentionally has no Url because it is the built-in provider.
+    $url = if ($preset -and $preset.ContainsKey('Url')) { $preset['Url'] } else { $d.DefaultSearchEngineSearchUrl }
     $name = if ($preset) { $preset.Name } else { $id }
     $kw   = if ($preset) { $preset.Keyword } else { $id }
 
@@ -144,6 +149,7 @@ function Get-BofPolicyState {
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
 
     function Read-Policy($hive) {
+        if ($script:BofOnWindows -eq $false) { return $null }
         $path = "{0}:\{1}" -f $hive, $POLICY_KEY
         if (-not (Test-Path -LiteralPath $path)) { return $null }
         return (Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue)
@@ -155,7 +161,9 @@ function Get-BofPolicyState {
     $source = if ($m) { 'machine (HKLM)' } elseif ($u) { 'user (HKCU)' } else { 'none' }
 
     $dse = if ($eff -and $eff.PSObject.Properties['DefaultSearchProviderName']) { [string]$eff.DefaultSearchProviderName } else { '(Brave default)' }
-    $home = if ($eff -and $eff.PSObject.Properties['HomepageLocation']) { [string]$eff.HomepageLocation } else { '(unset)' }
+    # NOT $home: $HOME is a read-only automatic variable in PowerShell and
+    # assigning to it throws "Cannot overwrite variable HOME".
+    $homeLoc = if ($eff -and $eff.PSObject.Properties['HomepageLocation']) { [string]$eff.HomepageLocation } else { '(unset)' }
     $showHome = if ($eff -and $eff.PSObject.Properties['ShowHomeButton']) { [string]$eff.ShowHomeButton } else { '(unset)' }
     $ext = '(none)'
     if ($eff -and $eff.PSObject.Properties['ExtensionInstallForcelist']) {
@@ -171,7 +179,7 @@ function Get-BofPolicyState {
         User                = $(if ($u) { 'present' } else { 'absent' })
         Source              = $source
         DefaultSearchEngine = $dse
-        Homepage            = $home
+        Homepage            = $homeLoc
         HomepageLocation    = $showHome
         Extensions          = $ext
         PinnedTabs          = $pinned
@@ -204,8 +212,14 @@ function Invoke-BofPolicyApply {
     $d = Get-BofDefaults -RootDir $p.RootDir
     $hive = Get-BofPolicyHive $PolicyScope
 
+    # Registry provider only exists on Windows. Check BEFORE touching the
+    # provider: Test-Path 'HKCU:\...' on Linux throws 'Cannot find drive',
+    # which used to surface as a confusing 'Count'/'drive' error.
+    if ($script:BofOnWindows -eq $false) {
+        throw 'Registry policies can only be written on Windows.'
+    }
+
     $base = "{0}:\{1}" -f $hive, $POLICY_KEY
-    if (-not (Test-Path -LiteralPath $base)) { New-Item -Path $base -Force | Out-Null }
 
     $sub = if ($PolicyScope -eq 'machine') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
     $rk  = $sub.CreateSubKey($POLICY_KEY, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
@@ -256,10 +270,10 @@ function Invoke-BofPolicyApply {
             $parts = ([string]$e -split ';')
             $id = $parts[0].Trim()
             if (-not $id) { continue }
-            $update = if ($parts.Count -gt 1 -and $parts[1].Trim()) { $parts[1].Trim() } else { "https://clients2.google.com/service/update2/crx" }
+            $update = if (@($parts).Count -gt 1 -and $parts[1].Trim()) { $parts[1].Trim() } else { "https://clients2.google.com/service/update2/crx" }
             $force += ('{0};{1}' -f $id, $update)
         }
-        if ($force.Count -gt 0) {
+        if (@($force).Count -gt 0) {
             Set-BofPolicyRegistryMulti $rk 'ExtensionInstallForcelist' ([string[]]$force)
             $settings = '{"*":{"installation_mode":"allowed"}}'
             Set-BofPolicyRegistryString $rk 'ExtensionSettings' $settings
@@ -283,6 +297,10 @@ function Invoke-BofPolicyApply {
 function Invoke-BofPolicyRemove {
     param([ValidateSet('machine','user')][string]$PolicyScope = 'user')
 
+    # No registry provider off Windows: nothing to remove, and touching it
+    # throws 'null-valued expression' on OpenSubKey.
+    if ($script:BofOnWindows -eq $false) { return $false }
+
     $sub = if ($PolicyScope -eq 'machine') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
     $path = $POLICY_KEY
     $k = $sub.OpenSubKey($path, $true)
@@ -290,7 +308,7 @@ function Invoke-BofPolicyRemove {
     try {
         foreach ($v in $OWNED_VALUES) { $k.DeleteValue($v, $false) }
         $left = @($k.GetValueNames() | Where-Object { $OWNED_VALUES -notcontains $_ })
-        if ($left.Count -eq 0 -and @($k.GetSubKeyNames()).Count -eq 0) {
+        if (@($left).Count -eq 0 -and @($k.GetSubKeyNames()).Count -eq 0) {
             $k.Close()
             $sub.DeleteSubKeyTree($path, $false)
         }
