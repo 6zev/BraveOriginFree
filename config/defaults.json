@@ -1,0 +1,21 @@
+{
+  "_comment": "BraveOriginFree - the only file a user needs to edit. Applied by Launcher.bat (seed + reset guard) and by Policies.bat (registry policy).",
+
+  "DefaultSearchEngine": "brave",
+  "DefaultSearchEngineSearchUrl": null,
+
+  "Homepage": "https://search.brave.com/",
+  "ShowHomeButton": true,
+  "HomepageIsNewTabPage": false,
+  "BookmarkBarShown": false,
+
+  "PinnedTabs": [],
+  "RestoreOnStartup": 1,
+  "RestoreOnStartupUrls": [],
+
+  "Extensions": [],
+  "BlockThirdPartyExtensions": false,
+
+  "ResetGuard": true,
+  "ExtraFlags": []
+}

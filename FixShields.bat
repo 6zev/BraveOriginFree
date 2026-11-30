@@ -1,7 +1,11 @@
 @echo off
+REM ===========================================================================
+REM  BraveOriginFree - Shields filter list repair.
+REM  Thin wrapper; all logic in src\fix-shields.ps1.
+REM ===========================================================================
+setlocal
 title Brave Origin Free - Fix Shields Filter Lists
 color 0B
-setlocal
 
 set "APP_DIR=%~dp0"
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   BraveOriginFree - Promotional Toolkit
   Share BraveOriginFree everywhere with one command.

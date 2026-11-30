@@ -1,9 +1,10 @@
 @echo off
+REM ===========================================================================
+REM  BraveOriginFree - update. Thin wrapper; all logic in src\update.ps1.
+REM ===========================================================================
+setlocal
 title Brave Origin Free - Update
 color 0B
-setlocal
-
-set "APP_DIR=%~dp0"
 
 echo.
 echo  ============================================
@@ -11,8 +12,7 @@ echo     Brave Origin Free - Update
 echo  ============================================
 echo.
 
-REM One click: check and install the newest Brave Origin build automatically.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%APP_DIR%src\update.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0src\update.ps1" %*
 set "RC=%ERRORLEVEL%"
 
 echo.

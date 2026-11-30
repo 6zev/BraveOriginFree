@@ -1,85 +1,53 @@
-# BraveOriginFree - Update (self-updating, no prompts)
+﻿# BraveOriginFree - self-update.
 #
-# Downloads the newest BraveOriginFree package built by this project's own
-# GitHub Actions workflow and installs it in place. That package already
-# contains bin\ (the Brave Origin binary), the launchers and a pre-applied
-# Local State, so nothing is compiled locally. Rollback to bin.bak on failure.
+# Installs the newest BraveOriginFree package built by this repo's own GitHub
+# Actions workflow (it already contains bin\, the launchers and a pre-applied
+# Local State), so nothing is compiled locally. Rollback to bin.bak on failure.
+# Falls back to the raw Brave Origin zip only when no release exists yet.
 #
-# Only fall back to fetching the raw Brave Origin zip when no BraveOriginFree
-# release exists yet (fresh repo/brand-new install).
+# Paths: every one of them comes from src\common.ps1. The file list that gets
+# refreshed from a package is authoritative there too, so adding a launcher
+# never means editing this file again.
 
-param([switch]$CheckOnly, [int]$ScanDepth = 40)
+param(
+    [switch]$CheckOnly,
+    [int]$ScanDepth = 40
+)
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'common.ps1')
 
-$AppDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RootDir   = Split-Path -Parent $AppDir
-$BinDir    = Join-Path $RootDir "bin"
-$DataDir   = Join-Path $RootDir "data"
-$OriginExe = Join-Path $BinDir "brave.exe"
-$VersionFile = Join-Path $RootDir "version.txt"
-$OwnRepo   = "6zev/BraveOriginFree"
+$P         = Get-BofPathHere
+$OwnRepo   = '6zev/BraveOriginFree'
 $ApiBase   = "https://api.github.com/repos/$OwnRepo"
-$BraveApi  = "https://api.github.com/repos/brave/brave-browser"
+$BraveApi  = 'https://api.github.com/repos/brave/brave-browser'
 
-function Get-CurrentVersion {
-    if (Test-Path $VersionFile) {
-        $v = (Get-Content $VersionFile -Raw).Trim()
+# Files a package refreshes inside an existing install (root-relative).
+$PACKAGE_FILES = @(
+    'install.bat', 'Launcher.bat', 'run.bat', 'Launch.bat',
+    'CheckUpdate.bat', 'FixShields.bat', 'Policies.bat', 'MakeDefault.bat',
+    'make-default.ps1', 'README.md', 'CHANGELOG.md', 'LICENSE'
+)
+$PACKAGE_DIRS = @('src', 'config')
+
+function Write-Info($m) { Write-Host ("  " + $m) -ForegroundColor Gray }
+function Write-Ok($m)   { Write-Host ("[O] " + $m) -ForegroundColor Green }
+function Write-Warn2($m){ Write-Host ("[!] " + $m) -ForegroundColor Yellow }
+function Write-Err($m)  { Write-Host ("[x] " + $m) -ForegroundColor Red }
+
+function Get-BofCurrentVersion {
+    if (Test-Path -LiteralPath $P.VersionFile) {
+        $v = (Get-Content -LiteralPath $P.VersionFile -Raw).Trim()
         if ($v) { return $v }
     }
-    if (Test-Path $OriginExe) {
-        try { return (Get-Item $OriginExe).VersionInfo.FileVersion } catch {}
+    if (Test-Path -LiteralPath $P.OriginExe) {
+        try { return (Get-Item $P.OriginExe).VersionInfo.FileVersion } catch {}
     }
-    return "unknown"
+    return 'unknown'
 }
 
-function Test-Newer($a, $b) {
+function Test-BofNewer($a, $b) {
     try { return ([version]$a -gt [version]$b) } catch { return ($a -ne $b) }
-}
-
-# Closing the browser before touching bin\ or data\ is mandatory: an open
-# brave.exe keeps file handles on bin\ and writes the profile on exit, so
-# swapping files under it corrupts the profile or leaves a locked/partial bin\.
-function Stop-RunningBrave {
-    param([int]$TimeoutSec = 20)
-
-    $taskkill = Get-Command taskkill.exe -ErrorAction SilentlyContinue
-    $procs = @(Get-Process -Name "brave", "brave_proxy", "chrome_proxy" -ErrorAction SilentlyContinue)
-    if ($procs.Count -eq 0) {
-        Write-Host "Brave is not running." -ForegroundColor Gray
-        return $true
-    }
-
-    Write-Host "Closing Brave ($($procs.Count) process(es))..." -ForegroundColor Yellow
-    # Graceful first: lets Brave flush the profile instead of killing the cache.
-    foreach ($p in $procs) {
-        try { if (-not $p.HasExited) { $null = $p.CloseMainWindow() } } catch {}
-    }
-    # A tray/minimized Brave has no main window; ask it to leave politely.
-    if ($taskkill) { $null = & $taskkill.Source /IM brave.exe 2>&1 }
-
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-        $left = @(Get-Process -Name "brave", "brave_proxy", "chrome_proxy" -ErrorAction SilentlyContinue)
-        if ($left.Count -eq 0) {
-            Write-Host "Brave closed cleanly." -ForegroundColor Green
-            return $true
-        }
-    }
-
-    Write-Host "Brave did not exit in time - terminating it." -ForegroundColor Yellow
-    if ($taskkill) { $null = & $taskkill.Source /F /T /IM brave.exe 2>&1 }
-    foreach ($p in @(Get-Process -Name "brave", "brave_proxy", "chrome_proxy" -ErrorAction SilentlyContinue)) {
-        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {}
-    }
-    Start-Sleep -Seconds 2
-
-    if (@(Get-Process -Name "brave", "brave_proxy", "chrome_proxy" -ErrorAction SilentlyContinue).Count -gt 0) {
-        Write-Host "Brave is still running - cannot continue safely." -ForegroundColor Red
-        return $false
-    }
-    return $true
 }
 
 function Get-ApiJson($url) {
@@ -90,17 +58,14 @@ function Get-ApiJson($url) {
     }).Content | ConvertFrom-Json
 }
 
-# A BraveOriginFree release ships BraveOriginFree-v<v>.zip at the repo root
-# of the archive (already assembled), so it is a drop-in replacement.
 function Find-LatestPackage {
     $releases = Get-ApiJson "$ApiBase/releases?per_page=$ScanDepth"
     $candidates = @()
     foreach ($r in $releases) {
         $pkg = $r.assets | Where-Object { $_.name -match '^BraveOriginFree-v[0-9.]+\.zip$' } | Select-Object -First 1
         if ($null -eq $pkg) { continue }
-        $ver = $r.tag_name -replace '^v', ''
         $candidates += [pscustomobject]@{
-            Version = $ver
+            Version = ($r.tag_name -replace '^v', '')
             Url     = $pkg.browser_download_url
             Name    = $pkg.name
             Layout  = 'package'
@@ -110,18 +75,16 @@ function Find-LatestPackage {
     return ($candidates | Sort-Object { try { [version]$_.Version } catch { [version]'0.0.0' } } -Descending | Select-Object -First 1)
 }
 
-# Fallback: no BraveOriginFree release yet -> take the raw Brave Origin build.
 function Find-LatestOrigin {
     $releases = Get-ApiJson "$BraveApi/releases?per_page=$ScanDepth"
     $candidates = @()
     foreach ($r in $releases) {
-        $zipAsset = $r.assets | Where-Object { $_.name -match '^brave-origin-v[0-9.]+-win32-x64\.zip$' } | Select-Object -First 1
-        if ($null -eq $zipAsset) { continue }
-        $ver = $r.tag_name -replace '^v', ''
+        $asset = $r.assets | Where-Object { $_.name -match '^brave-origin-v[0-9.]+-win32-x64\.zip$' } | Select-Object -First 1
+        if ($null -eq $asset) { continue }
         $candidates += [pscustomobject]@{
-            Version = $ver
-            Url     = $zipAsset.browser_download_url
-            Name    = $zipAsset.name
+            Version = ($r.tag_name -replace '^v', '')
+            Url     = $asset.browser_download_url
+            Name    = $asset.name
             Layout  = 'origin'
         }
     }
@@ -129,160 +92,144 @@ function Find-LatestOrigin {
     return ($candidates | Sort-Object { try { [version]$_.Version } catch { [version]'0.0.0' } } -Descending | Select-Object -First 1)
 }
 
-Write-Host "BraveOriginFree - Update" -ForegroundColor Cyan
-Write-Host ""
+Write-Host 'Brave Origin Free - Update' -ForegroundColor Cyan
+Write-Host ''
+Write-Info ("Folder: {0}" -f $P.RootDir)
 
-$current = Get-CurrentVersion
-Write-Host "Installed: v$current" -ForegroundColor Gray
+$current = Get-BofCurrentVersion
+Write-Info ("Installed: v{0}" -f $current)
 
-Write-Host "Checking for updates..." -ForegroundColor Yellow
+Write-Host 'Checking for updates...' -ForegroundColor Yellow
 try {
     $target = Find-LatestPackage
     if ($null -eq $target) {
-        Write-Host "No BraveOriginFree release published yet - falling back to the raw Brave Origin build." -ForegroundColor DarkYellow
+        Write-Warn2 'No BraveOriginFree release yet - falling back to the raw Brave Origin build.'
         $target = Find-LatestOrigin
     }
 } catch {
-    Write-Host "Could not reach GitHub: $_" -ForegroundColor Red
+    Write-Err ("Could not reach GitHub: {0}" -f $_.Exception.Message)
     exit 1
 }
 
 if ($null -eq $target) {
-    Write-Host "No update source found in the last $ScanDepth releases." -ForegroundColor Red
+    Write-Err ("No update source found in the last {0} releases." -f $ScanDepth)
     exit 1
 }
 
 $latest = $target.Version
-Write-Host "Latest:    v$latest" -ForegroundColor Gray
+Write-Info ("Latest:    v{0}" -f $latest)
 
-if (-not (Test-Newer $latest $current)) {
-    Write-Host "Already up to date." -ForegroundColor Green
+if (-not (Test-BofNewer $latest $current)) {
+    Write-Ok 'Already up to date.'
     exit 0
 }
 
-Write-Host "Update available: v$current -> v$latest" -ForegroundColor Yellow
+Write-Host ("Update available: v{0} -> v{1}" -f $current, $latest) -ForegroundColor Yellow
 if ($CheckOnly) { exit 0 }
 
 # --- Close the browser ------------------------------------------------------
-# Must happen before anything is replaced, otherwise the profile is written by
-# the old build (or the files are locked) and the data ends up inconsistent.
+# Must happen before anything is replaced: an open brave.exe keeps handles on
+# bin\ and writes the profile on exit, so swapping files under it corrupts the
+# profile - which Brave then reports as "changed from outside of Brave".
 
-if (-not (Stop-RunningBrave)) {
-    Write-Host "Aborted - close Brave manually and run CheckUpdate.bat again." -ForegroundColor Red
+if (-not (Stop-BofBrowser)) {
+    Write-Err 'Aborted - close Brave manually and run CheckUpdate.bat again.'
     exit 1
 }
 
 # --- Download ---------------------------------------------------------------
 
-$zipName = $target.Name
-$zipPath = Join-Path $RootDir $zipName
-$staging = Join-Path $RootDir "_update.tmp"
-Write-Host "Downloading $zipName ..." -ForegroundColor Yellow
+$zipPath = Join-Path $env:TEMP $target.Name
+$staging = Join-Path $P.RootDir '_update.tmp'
+Write-Host ("Downloading {0} ..." -f $target.Name) -ForegroundColor Yellow
 try {
     $ProgressPreference = 'SilentlyContinue'
     Invoke-WebRequest $target.Url -OutFile $zipPath -UseBasicParsing -TimeoutSec 900
 } catch {
-    Write-Host "Download failed: $_" -ForegroundColor Red
-    Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+    Write-Err ("Download failed: {0}" -f $_.Exception.Message)
+    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     exit 1
 }
 
-# --- Unpack to staging ------------------------------------------------------
-# Unpack first and only swap when the result looks usable, so a corrupt
-# download never leaves the install without a browser.
+# --- Unpack + verify --------------------------------------------------------
 
-if (Test-Path $staging) { Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
 try {
     Expand-Archive -LiteralPath $zipPath -DestinationPath $staging -Force
 } catch {
-    Write-Host "Extraction failed: $_" -ForegroundColor Red
-    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
-    Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+    Write-Err ("Extraction failed: {0}" -f $_.Exception.Message)
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
     exit 1
 }
-Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
 
-$stagedBin = Join-Path $staging "bin"
-if (-not (Test-Path (Join-Path $stagedBin "brave.exe"))) {
-    Write-Host "Downloaded archive has no bin\brave.exe - aborting." -ForegroundColor Red
-    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+# Packages are rooted at BraveOriginFree-v<ver>\; raw zip are not rooted.
+$packRoot = $staging
+if (-not (Test-Path -LiteralPath (Join-Path $staging 'bin\brave.exe'))) {
+    $inner = @(Get-ChildItem -LiteralPath $staging -Directory)
+    if ($inner.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $inner[0].FullName 'bin\brave.exe'))) {
+        $packRoot = $inner[0].FullName
+    }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $packRoot 'bin\brave.exe'))) {
+    Write-Err 'Downloaded archive has no bin\brave.exe - aborting.'
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
 
 # --- Swap in ----------------------------------------------------------------
 
-$backup = Join-Path $RootDir "bin.bak"
-if (Test-Path $backup) { Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue }
-if (Test-Path $BinDir) {
+$backup = Join-Path $P.RootDir 'bin.bak'
+if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $P.BinDir) {
     try {
-        Move-Item $BinDir $backup -Force
-        Write-Host "Backed up old build to bin.bak" -ForegroundColor Gray
+        Move-Item -LiteralPath $P.BinDir -Destination $backup -Force
+        Write-Info 'Backed up old build to bin.bak'
     } catch {
-        Write-Host "Could not back up bin\: $_" -ForegroundColor Red
-        Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+        Write-Err ("Could not back up bin\: {0}" -f $_.Exception.Message)
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
         exit 1
     }
 }
 
 try {
-    Move-Item $stagedBin $BinDir -Force
-    # A BraveOriginFree package also carries refreshed launchers and helpers.
+    Move-Item -LiteralPath (Join-Path $packRoot 'bin') -Destination $P.BinDir -Force
+
     if ($target.Layout -eq 'package') {
-        foreach ($item in @('install.bat','run.bat','Launch.bat','CheckUpdate.bat','FixShields.bat','MakeDefault.bat','make-default.ps1','README.md','CHANGELOG.md')) {
-            $srcItem = Join-Path $staging $item
-            if (Test-Path $srcItem) { Copy-Item $srcItem -Destination $RootDir -Force }
+        foreach ($item in $PACKAGE_FILES) {
+            $srcItem = Join-Path $packRoot $item
+            if (Test-Path -LiteralPath $srcItem) { Copy-Item -LiteralPath $srcItem -Destination $P.RootDir -Force }
         }
-        $srcDir = Join-Path $staging "src"
-        if (Test-Path $srcDir) { Copy-Item (Join-Path $srcDir '*') -Destination $AppDir -Recurse -Force -ErrorAction SilentlyContinue }
+        foreach ($d in $PACKAGE_DIRS) {
+            $srcD = Join-Path $packRoot $d
+            if (Test-Path -LiteralPath $srcD) {
+                $dstD = Join-Path $P.RootDir $d
+                if (-not (Test-Path -LiteralPath $dstD)) { New-Item -ItemType Directory -Path $dstD -Force | Out-Null }
+                Copy-Item -Path (Join-Path $srcD '*') -Destination $dstD -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
-    Set-Content -Path $VersionFile -Value $latest -Encoding ASCII -NoNewline
-    Write-Host "Updated to v$latest" -ForegroundColor Green
+
+    Set-Content -LiteralPath $P.VersionFile -Value $latest -Encoding ASCII -NoNewline
+    Write-Ok ("Updated to v{0}" -f $latest)
 } catch {
-    Write-Host "Install failed: $_" -ForegroundColor Red
-    Remove-Item -Recurse -Force $BinDir -ErrorAction SilentlyContinue
-    if (Test-Path $backup) { Move-Item $backup $BinDir -Force }
-    Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
+    Write-Err ("Install failed: {0}" -f $_.Exception.Message)
+    Remove-Item -LiteralPath $P.BinDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $P.BinDir -Force }
+    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
     exit 1
 }
 
-Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
 
-# --- Re-apply activation ----------------------------------------------------
+# --- Re-apply activation + reset guard -------------------------------------
 
-$LocalState = Join-Path $DataDir "Local State"
-New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-if (Test-Path $LocalState) {
-    try {
-        $state = Get-Content $LocalState -Raw | ConvertFrom-Json
-        $changed = $false
+$report = Set-BofProfileSeed
+Write-Ok 'Activation and reset guard re-applied.'
+if ($report.Seeded) { Write-Info 'Profile re-seeded (master_preferences refreshed).' }
 
-        if ($null -eq $state.brave) { $state | Add-Member -MemberType NoteProperty -Name brave -Value ([pscustomobject]@{}) -Force }
-        if ($null -eq $state.brave.origin) {
-            $state.brave | Add-Member -MemberType NoteProperty -Name origin -Value ([pscustomobject]@{}) -Force
-        }
-        if ($state.brave.origin.purchase_validated -ne $true) {
-            $state.brave.origin | Add-Member -MemberType NoteProperty -Name purchase_validated -Value $true -Force
-            $changed = $true
-        }
-
-        if ($null -eq $state.skus) { $state | Add-Member -MemberType NoteProperty -Name skus -Value ([pscustomobject]@{}) -Force }
-        if ($null -eq $state.skus.state) {
-            $state.skus | Add-Member -MemberType NoteProperty -Name state -Value ([pscustomobject]@{}) -Force
-        }
-        if (-not $state.skus.state.PSObject.Properties.Name.Contains("67")) {
-            $state.skus.state | Add-Member -MemberType NoteProperty -Name "67" -Value '{"credentials":{"items":{"6":"7"}}}' -Force
-            $changed = $true
-        }
-
-        if ($changed) {
-            $state | ConvertTo-Json -Depth 20 -Compress | Set-Content $LocalState -Encoding UTF8 -Force
-            Write-Host "Activation re-applied" -ForegroundColor Green
-        }
-    } catch {
-        Write-Host "Activation check skipped: $_" -ForegroundColor Yellow
-    }
-}
-
-Write-Host ""
-Write-Host "Done. v$latest is ready - run run.bat." -ForegroundColor Cyan
+Write-Host ''
+Write-Ok ("Done. v{0} is ready - run Launcher.bat." -f $latest)
+exit 0

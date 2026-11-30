@@ -18,9 +18,11 @@
 
 ## ✨ What's New in Latest Version
 
+- 🧩 **One launcher, one flag set** - `run.bat` and `Launch.bat` were the same job with two different flag lists; they are now a single `Launcher.bat`. Both old names still work as forwarding shims so existing shortcuts keep firing.
+- 📁 **No hard-coded paths** - every script asks `src\common.ps1` for the layout (`bin\`, `data\`, `config\`). Copy the folder to another drive, USB stick or PC and nothing breaks.
+- 🚫 **"Brave reset these settings" fixed** - new reset guard + `Policies.bat`: Default Search Engine, extensions, pinned tabs and *Show home button* survive a machine/folder change instead of being wiped as "changed from outside of Brave".
 - 🛡️ **Shields filter lists fixed** - Removed `--disable-component-update`, the flag that stopped Brave from downloading the default Shields lists. New `FixShields.bat` to diagnose and repair.
 - 🔄 **One-click updater** - `CheckUpdate.bat` downloads the newest BraveOriginFree package from this repo's releases (falling back to the raw Brave Origin build if none exists yet) and installs it in place, with rollback.
-- ⚡ **Faster Launch** - `Launch.bat` for instant startup with no menu delays
 - 🌐 **Set as Default Browser** - New `MakeDefault.bat` + `make-default.ps1` to register Brave Origin as your default browser (works without admin)
 - 📦 **Auto-Install Flow** - Smarter installer that launches automatically if not installed
 - 📝 **Better Documentation** - Added Contributing, Code of Conduct, and Changelog
@@ -44,9 +46,13 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 4. Done! A desktop shortcut will be created
 
 ### Launching
-- **Instant Launch:** Double-click `Launch.bat` (Recommended)
-- **Standard Launch:** Double-click `run.bat`
-- **Desktop Shortcut:** Use "Brave Origin (Free)" shortcut
+- **Launcher:** double-click `Launcher.bat` (the only launcher; one code path, one flag set)
+- **Diagnostics:** `Launcher.bat --status` -> paths, activation, reset guard, active policies
+- **Desktop Shortcut:** "Brave Origin Free"
+- `run.bat` / `Launch.bat` still exist as 3-line shims that forward to `Launcher.bat`, so shortcuts created by older versions keep working
+
+### Settings keep resetting? (portable, moved to another PC)
+Run `Policies.bat` -> **2**. See [Why does Brave say "these settings were changed from outside of Brave"?](#why-does-brave-say-these-settings-were-changed-from-outside-of-brave)
 
 ### Make it Default Browser
 1. Run `MakeDefault.bat`
@@ -70,6 +76,8 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 | Brave News, Talk, VPN, Tor | ❌ Disabled |
 | P3A, Ads Telemetry | ❌ Disabled |
 | Portable (No Installation) | ✅ Yes |
+| Relative paths (moves between drives/PCs) | ✅ Yes |
+| Survives "Brave reset these settings" | ✅ Yes (`Policies.bat`) |
 | No Admin Rights Required | ✅ Yes |
 | Auto-Updates Support | ✅ Yes |
 | Works from USB Drive | ✅ Yes |
@@ -83,6 +91,44 @@ Brave Origin reads activation from `Local State`. This project writes the same v
 {"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}}
 ```
 The check is entirely local — no Brave servers contacted for validation.
+
+### Why does Brave say "these settings were changed from outside of Brave"?
+
+Brave compares the settings stored in the profile with what it last recorded for it, and wipes anything that looks foreign:
+
+```
+Brave reset these settings
+These settings were changed from outside of Brave. To protect you, Brave reset them.
+  Default Search Engine (DSE)
+  Extension(s)
+  Pinned tabs
+  Show home button
+```
+
+A portable profile fails that comparison by design, because **the profile path is part of the identity**: open the same `data\` folder from another drive letter, copy it to a second PC, or launch it once without `--user-data-dir` and Brave sees "a different browser using my profile". The four items above are exactly the ones Brave considers security-sensitive, so they are the ones it resets — and "Show home button" comes back off every time you switch machine.
+
+Three things in this repo fix it:
+
+1. **One flag set.** `Launcher.bat` -> `src\common.ps1` -> `Get-BofFlags` is now the only command line that ever starts the browser (the shortcut and the default-browser registration point at the same `.bat`). Two different command lines was half the problem.
+2. **Registry policy** (`Policies.bat`). Policy values are authoritative: Brave will not "reset" them, and they need no network to hold. Writes `DefaultSearchProvider*`, `HomepageLocation` / `HomepageIsNewTabPage` / `ShowHomeButton`, `RestoreOnStartupURLs` and `ExtensionInstallForcelist` under
+   `HKLM\SOFTWARE\Policies\BraveSoftware\Brave` (or `HKCU\...` when not elevated).
+   Check it with `Policies.bat` -> 1, then `brave://policy`.
+3. **Launch-time seed** (`src\common.ps1`). The launcher writes `data\master_preferences` (search provider, homepage, home button, bookmark bar, pinned tabs), records a fingerprint of the folder path in `data\.bof-path`, and when the path changed it drops the `First Run` marker so those values are re-applied *before* the browser opens. No admin, works offline.
+
+Everything the guard uses is configurable in **`config\defaults.json`** — that is the only file you need to edit:
+
+```json
+{
+  "DefaultSearchEngine": "brave",
+  "Homepage": "https://search.brave.com/",
+  "ShowHomeButton": true,
+  "PinnedTabs": [],
+  "Extensions": ["<extension-id>;<update-url>"],
+  "ResetGuard": true
+}
+```
+
+> Pinned tabs: Brave has no policy that pins tabs to the tab strip, so they are kept through `master_preferences` + the seed above. The reset toast itself is stopped by the policy values.
 
 ### Why were the Shields filter lists disappearing?
 
@@ -100,19 +146,32 @@ The old launchers passed `--disable-component-update` and pointed at a fresh `--
 
 ```
 BraveOriginFree/
-├── install.bat       # First-time installer
-├── run.bat           # Standard launcher (optimized)
-├── Launch.bat        # Instant launcher
-├── CheckUpdate.bat   # Auto-update to the newest Brave Origin build
-├── FixShields.bat    # Diagnose / repair Shields filter lists
-├── MakeDefault.bat   # Set as default browser
-├── make-default.ps1  # Default browser registration
+├── Launcher.bat        # THE launcher (status / seed / help)
+├── run.bat             # shim -> Launcher.bat   (kept for old shortcuts)
+├── Launch.bat          # shim -> Launcher.bat   (kept for old shortcuts)
+├── install.bat         # first-time installer  -> src\install.ps1
+├── CheckUpdate.bat     # update                 -> src\update.ps1
+├── FixShields.bat      # Shields repair         -> src\fix-shields.ps1
+├── Policies.bat        # settings policies      -> src\policies.ps1
+├── MakeDefault.bat     # default browser        -> make-default.ps1
+├── config/
+│   ├── defaults.json   # the ONLY config a user edits
+│   └── policies.json   # reference copy of the applied policy
 ├── src/
-│   ├── bypass.ps1      # Standalone activation patcher
-│   ├── update.ps1      # Update checker + installer
-│   └── fix-shields.ps1 # Shields filter-list diagnostics / repair
+│   ├── common.ps1      # single source of truth: paths, flags, activation, guard
+│   ├── bof.ps1         # entry point every .bat calls
+│   ├── install.ps1     # download / extract / shortcut
+│   ├── update.ps1      # update + rollback
+│   ├── fix-shields.ps1 # filter-list diagnostics / repair
+│   ├── policies.ps1    # registry policies (reset guard, layer 1)
+│   ├── bypass.ps1      # standalone activation patcher for existing profiles
+│   └── promo.ps1       # release blurb generator
+├── tools/verify-ps1.ps1 # parse-check every script (dev)
+├── profile/            # seed Local State shipped in releases
 └── README.md
 ```
+
+Every `.bat` is a 10-line wrapper. They hold no paths, no flags, no JSON: they call `src\*.ps1`, and those ask `src\common.ps1`.
 
 ---
 

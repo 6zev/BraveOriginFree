@@ -11,8 +11,10 @@ dist/
 *.zip
 *.7z
 
-# Temp backups
+# Temp backups / staging (launcher + installer + updater)
 bin.bak/
+_install.tmp/
+_update.tmp/
 
 # Logs
 logs/

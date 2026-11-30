@@ -97,11 +97,12 @@ jobs:
           $relDir = "BraveOriginFree-v$v"
           New-Item -ItemType Directory -Path $relDir -Force | Out-Null
 
-          # Every launcher/updater script a user needs for update + shields repair
+          # Every launcher/updater script a user needs. Launcher.bat is the
+          # only launcher; run.bat / Launch.bat ship as compatibility shims.
           $files = @(
-            'install.bat','run.bat','Launch.bat','CheckUpdate.bat','FixShields.bat',
-            'MakeDefault.bat','make-default.ps1',
-            'README.md','LICENSE','CHANGELOG.md'
+            'install.bat','Launcher.bat','run.bat','Launch.bat',
+            'CheckUpdate.bat','FixShields.bat','Policies.bat','MakeDefault.bat',
+            'make-default.ps1','README.md','LICENSE','CHANGELOG.md'
           )
           foreach ($f in $files) { if (Test-Path $f) { Copy-Item $f -Destination $relDir -Force } }
           Copy-Item config, profile, src, bin -Destination $relDir -Recurse -Force
@@ -112,6 +113,12 @@ jobs:
           if (Test-Path 'profile\Local State') {
             New-Item -ItemType Directory -Path "$relDir\data" -Force | Out-Null
             Copy-Item 'profile\Local State' -Destination "$relDir\data\Local State" -Force
+          }
+
+          # Sanity check: every script must resolve its own paths. A missing
+          # src\common.ps1 in the package is the #1 portable-install breakage.
+          foreach ($req in @('Launcher.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json')) {
+            if (-not (Test-Path (Join-Path $relDir $req))) { throw "package is missing $req" }
           }
 
           # Create zip (fast path, no recompress of the already-compressed payload)
@@ -137,12 +144,17 @@ jobs:
             - Official Brave Origin binary (signed, untouched)
             - Free activation bypass pre-applied
             - All extras disabled (Rewards, Wallet, Leo AI, News, VPN, Tor)
-            - Portable - no install, no registry, no admin
+            - Portable - no install, no admin, all paths relative to the folder
+            - `Policies.bat` stops "Brave reset these settings" after the folder moves
 
             1. Download the ZIP
-            2. Extract anywhere
-            3. Run install.bat (first time) or run.bat (any time)
+            2. Extract anywhere (other drive / USB stick / other PC is fine)
+            3. Run install.bat (first time) or Launcher.bat (any time)
+
+            Single launcher: `run.bat` and `Launch.bat` were merged into
+            `Launcher.bat`; both old names still forward to it.
 
             Updating later: run CheckUpdate.bat and it installs the newest build.
             Shields lists missing: run FixShields.bat and pick 3.
+            Settings keep resetting: run Policies.bat and pick 2.
           files: ${{ steps.build.outputs.package }}

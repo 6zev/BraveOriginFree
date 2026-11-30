@@ -1,32 +1,15 @@
 @echo off
-setlocal enabledelayedexpansion
-title Brave Origin Free
-color 0B
-
-set "APP_DIR=%~dp0"
-set "BIN_DIR=%APP_DIR%bin"
-set "DATA_DIR=%APP_DIR%data"
-set "ORIGIN_EXE=%BIN_DIR%\brave.exe"
-set "LOCAL_STATE=%DATA_DIR%\Local State"
-
-if not exist "%ORIGIN_EXE%" (
-    echo.
-    echo [!] Brave Origin not installed.
-    echo [~] Launching installer in 2 seconds...
-    echo.
-    timeout /t 2 /nobreak >nul
-    call "%APP_DIR%install.bat"
-    exit /b %ERRORLEVEL%
-)
-
-if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
-if not exist "%LOCAL_STATE%" (
-    echo {"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}} > "%LOCAL_STATE%"
-)
-
-REM Component update stays ENABLED: it is how Brave downloads the Shields
-REM default filter lists (Ad Block Updater). Disabling it wipes the lists.
-set "FLAGS=--user-data-dir="%DATA_DIR%" --no-first-run --no-default-browser-check --disable-brave-rewards --disable-brave-wallet --disable-brave-leo-ai --disable-brave-news --disable-brave-talk --disable-brave-vpn --disable-brave-tor --disable-sync --disable-features=BraveRewards,BraveWallet,BraveLeoAI,BraveNews,BraveTalk,BraveVPN,BraveTor,BraveP3A,BraveAds,Playlist,CryptoWallets,NativeBraveWallet,BraveNTPBrandedWallpaper,BraveTogether,BraveSpeedreader"
-
-start "" "%ORIGIN_EXE%" %FLAGS%
-exit /b 0
+REM ---------------------------------------------------------------------------
+REM  Deprecated compatibility shim.
+REM
+REM  run.bat and Launch.bat used to be two near-identical launchers. They are
+REM  now one: Launcher.bat. This file stays only so that
+REM    - desktop shortcuts created by older installers
+REM    - update.ps1 copying refreshed files into an existing install
+REM    - pinned taskbar entries
+REM  keep working. It forwards everything to Launcher.bat and does nothing else:
+REM  no paths, no flags, no Local State writes.
+REM ---------------------------------------------------------------------------
+setlocal
+call "%~dp0Launcher.bat" %*
+exit /b %ERRORLEVEL%

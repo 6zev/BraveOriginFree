@@ -1,0 +1,26 @@
+# Line endings: keep the repo LF, except the files cmd.exe / Windows
+# PowerShell actually parse - those MUST be CRLF in the working tree.
+* text=auto eol=lf
+
+# Batch files MUST be CRLF. A LF-only .bat makes cmd.exe drop characters and
+# mis-resolve `goto :label` blocks, which is exactly how a "working" launcher
+# starts failing on someone else's machine.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Windows PowerShell 5.1 also wants CRLF for scripts.
+*.ps1 text eol=crlf
+
+# Shell / CI helpers stay LF.
+*.sh text eol=lf
+*.yml text eol=lf
+
+# Binary assets - never diff or convert.
+*.png binary
+*.ico binary
+*.zip binary
+*.7z binary
+
+# Generated at runtime, never line-ending churn.
+bin/** -text
+data/** -text

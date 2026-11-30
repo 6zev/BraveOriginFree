@@ -1,32 +1,14 @@
 @echo off
-title Brave Origin Free - Launcher
-color 0B
-
-set "APP_DIR=%~dp0"
-set "BIN_DIR=%APP_DIR%bin"
-set "DATA_DIR=%APP_DIR%data"
-set "ORIGIN_EXE=%BIN_DIR%\brave.exe"
-set "LOCAL_STATE=%DATA_DIR%\Local State"
-
-if not exist "%ORIGIN_EXE%" (
-    echo.
-    echo [!] Brave Origin not found. Starting installer...
-    echo.
-    timeout /t 2 /nobreak >nul
-    call "%APP_DIR%install.bat"
-    exit /b %ERRORLEVEL%
-)
-
-if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
-if not exist "%LOCAL_STATE%" (
-    > "%LOCAL_STATE%" (
-        echo {"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}}
-    )
-)
-
-REM Component update stays ENABLED so Shields can fetch its default filter
-REM lists (Ad Block Updater). Disabling it empties the default lists.
-set "FLAGS=--user-data-dir="%DATA_DIR%" --no-first-run --no-default-browser-check --disable-brave-rewards --disable-brave-wallet --disable-brave-leo-ai --disable-brave-news --disable-brave-talk --disable-brave-vpn --disable-brave-tor --disable-sync"
-
-start "" "%ORIGIN_EXE%" %FLAGS%
-exit /b 0
+REM ---------------------------------------------------------------------------
+REM  Deprecated compatibility shim - see Launcher.bat.
+REM
+REM  The old "instant launcher" passed a *different* flag list than run.bat
+REM  (no Brave* feature disables), which is exactly how the portable profile
+REM  ended up looking "changed from outside of Brave" and getting its search
+REM  engine / extensions / pinned tabs / home button reset.
+REM
+REM  Both names now run the same code path. Nothing is defined here.
+REM ---------------------------------------------------------------------------
+setlocal
+call "%~dp0Launcher.bat" %*
+exit /b %ERRORLEVEL%
