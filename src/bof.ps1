@@ -67,13 +67,15 @@ function Show-BofBanner {
 
 function Show-BofHelp {
     Show-BofBanner 'Brave Origin Free'
-    Write-Host '  Launcher.bat            start the browser (only launcher)'
+    Write-Host '  Launcher.bat            start the browser (the only entry point)'
     Write-Host '  Launcher.bat --status   diagnostics: paths, activation, guard, policies'
-    Write-Host '  Policies.bat            manage settings policies (DSE / extensions / tabs / homepage)'
-    Write-Host '  install.bat             first-time install (downloads official build)'
-    Write-Host '  CheckUpdate.bat         update to the newest Brave Origin build'
-    Write-Host '  FixShields.bat          repair Shields filter lists'
-    Write-Host '  MakeDefault.bat         register as default browser'
+    Write-Host ''
+    Write-Host ' Maintenance (tools\)' -ForegroundColor DarkGray
+    Write-Host '  tools\install.bat       first-time install (downloads official build)'
+    Write-Host '  tools\CheckUpdate.bat   update to the newest Brave Origin build'
+    Write-Host '  tools\FixShields.bat    repair Shields filter lists'
+    Write-Host '  tools\Policies.bat      settings policies (DSE / extensions / tabs)'
+    Write-Host '  tools\MakeDefault.bat   register as default browser'
     Write-Host ''
     Write-Host '  Launcher.bat --resetdiag    why "Brave reset these settings" happens'
     Write-Host '  Launcher.bat --tamper       force that dialog (test the guard)'
@@ -88,7 +90,7 @@ function Invoke-BofLaunch {
         Write-Host '[!] Brave Origin not found.' -ForegroundColor Yellow
         Write-Host '[~] Starting installer...' -ForegroundColor Yellow
         Start-Sleep -Seconds 2
-        & (Join-Path $P.RootDir 'install.bat')
+        & (Join-Path $P.ToolsDir 'install.bat')
         return
     }
 
@@ -419,7 +421,7 @@ switch ($Action) {
         exit (Get-BofExitCode)
     }
     'default' {
-        $f = Join-Path $P.RootDir 'make-default.ps1'
+        $f = Join-Path $P.SrcDir 'make-default.ps1'
         & $f -NoPause:$NoPause
         exit 0
     }

@@ -55,6 +55,21 @@ system profile. The `.bat` launchers remain the recommended path because they ad
 the per-machine vault and the diagnostics.
 
 ### Launching
+
+Double-click **`Brave Origin Free.lnk`** at the package root - it starts `Launcher.bat` with a
+minimised window, so there is no console flash and you never have to enter `bin\`. The shortcut is
+created automatically on the first start (and by `tools\install.bat`). `Launcher.bat` itself is
+the only `.bat` at the root; maintenance entry points are tucked into `tools\`:
+
+```
+tools\install.bat        first-time install / repair
+tools\CheckUpdate.bat    update to the newest Brave Origin build
+tools\FixShields.bat     repair Shields filter lists
+tools\Policies.bat       registry settings policies
+tools\MakeDefault.bat    register as the default browser
+```
+
+### Older names
 - **Launcher:** double-click `Launcher.bat` (the only launcher; one code path, one flag set)
 - **Diagnostics:** `Launcher.bat --status` -> paths, activation, reset guard, active policies
 - **Desktop Shortcut:** "Brave Origin Free"
@@ -364,19 +379,19 @@ Why the profile is configured from `bin\chrome++.ini` instead of patching the co
 
 ```
 BraveOriginFree/
-├── Launcher.bat        # THE launcher (status / seed / help)
-├── run.bat             # shim -> Launcher.bat   (kept for old shortcuts)
-├── Launch.bat          # shim -> Launcher.bat   (kept for old shortcuts)
-├── install.bat         # first-time installer  -> src\install.ps1
-├── CheckUpdate.bat     # update                 -> src\update.ps1
-├── FixShields.bat      # Shields repair         -> src\fix-shields.ps1
-├── Policies.bat        # settings policies      -> src\policies.ps1
-├── MakeDefault.bat     # default browser        -> make-default.ps1
+├── Brave Origin Free.lnk   # double-click this (created on first start)
+├── Launcher.bat        # the ONLY entry point at the root (status / seed / help)
 ├── bin\                # browser folder: brave.exe + version.dll + chrome++.ini
 ├── data\               # profile (Local State, Default\, cache\) - created on first run
 ├── config/
 │   ├── defaults.json   # the ONLY config a user edits
 │   └── policies.json   # reference copy of the applied policy
+├── tools\              # maintenance only - nothing to double-click daily
+│   ├── install.bat     # first-time installer  -> src\install.ps1
+│   ├── CheckUpdate.bat # update                 -> src\update.ps1
+│   ├── FixShields.bat  # Shields repair         -> src\fix-shields.ps1
+│   ├── Policies.bat    # settings policies      -> src\policies.ps1
+│   └── MakeDefault.bat # default browser        -> src\make-default.ps1
 ├── src/
 │   ├── common.ps1      # single source of truth: paths, flags, activation, guard
 │   ├── bof.ps1         # entry point every .bat calls
@@ -386,8 +401,8 @@ BraveOriginFree/
 │   ├── policies.ps1    # registry policies (reset guard, layer 1)
 │   ├── bypass.ps1      # standalone activation patcher for existing profiles
 │   └── promo.ps1       # release blurb generator
-├── tools/
 │   ├── verify-ps1.ps1       # parse-check every script (dev)
+│   ├── test-layout.ps1      # root stays tidy / CRLF / relative paths (dev/CI)
 │   ├── test-strictmode.ps1  # Local State fixtures (dev/CI)
 │   └── test-resetdiag.ps1   # reset guard / vault / loader fixtures (dev/CI)
 ├── profile/            # seed Local State shipped in releases

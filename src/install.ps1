@@ -60,25 +60,13 @@ function Add-BofDesktopShortcut {
     param([string]$RootDir)
 
     $p = Get-BofPath -RootDir $RootDir
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    if (-not $desktop) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
-    $shortcut = Join-Path $desktop ('{0}.lnk' -f $script:BofDisplayName)
 
-    try {
-        $ws = New-Object -ComObject WScript.Shell
-        $sc = $ws.CreateShortcut($shortcut)
-        $sc.TargetPath       = (Join-Path $p.RootDir 'Launcher.bat')
-        $sc.Arguments        = ''
-        $sc.WorkingDirectory = $p.RootDir
-        $sc.IconLocation     = ('{0},0' -f $p.OriginExe)
-        $sc.Description      = $script:BofDisplayName
-        $sc.WindowStyle      = 7           # minimised: launcher console never flashes
-        $sc.Save()
-        return $shortcut
-    } catch {
-        Write-Warn3 ("Shortcut skipped: {0}" -f $_.Exception.Message)
-        return $null
-    }
+    # One factory for both shortcuts: next to Launcher.bat (so the package
+    # root has something to double-click) and on the desktop.
+    $made = @(New-BofShortcut -RootDir $p.RootDir -Desktop -Force)
+    if (@($made).Count -gt 0) { return $made[0] }
+    Write-Warn3 'Shortcut skipped (no WScript.Shell available).'
+    return $null
 }
 
 Write-Host ''

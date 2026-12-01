@@ -10,7 +10,7 @@ setlocal
 title BraveOriginFree - Installer
 color 0B
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0src\install.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\src\install.ps1" %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
     echo.

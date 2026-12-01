@@ -32,6 +32,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          & .\tools\test-layout.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'tools\test-layout.ps1 reported a packaging layout regression' }
           & .\tools\verify-ps1.ps1 -Quiet
           if ($LASTEXITCODE -ne 0) { throw 'tools\verify-ps1.ps1 reported parse errors' }
           & .\tools\test-strictmode.ps1
@@ -113,13 +115,11 @@ jobs:
 
           # Every launcher/updater script a user needs. Launcher.bat is the
           # only launcher; run.bat / Launch.bat ship as compatibility shims.
-          $files = @(
-            'install.bat','Launcher.bat','run.bat','Launch.bat',
-            'CheckUpdate.bat','FixShields.bat','Policies.bat','MakeDefault.bat',
-            'make-default.ps1','README.md','LICENSE','CHANGELOG.md'
-          )
+          # Keep the package root readable: one launcher, one shortcut slot,
+          # and the folders. Everything else is maintenance and lives in tools\.
+          $files = @('Launcher.bat','README.md','LICENSE','CHANGELOG.md')
           foreach ($f in $files) { if (Test-Path $f) { Copy-Item $f -Destination $relDir -Force } }
-          Copy-Item config, profile, src, bin -Destination $relDir -Recurse -Force
+          Copy-Item config, profile, src, tools, bin -Destination $relDir -Recurse -Force
 
           # Record the bundled version so CheckUpdate.bat reports accurately
           Set-Content -Path "$relDir\version.txt" -Value $v -Encoding ASCII -NoNewline
@@ -156,6 +156,7 @@ jobs:
           # Sanity check: every script must resolve its own paths. A missing
           # src\common.ps1 in the package is the #1 portable-install breakage.
           foreach ($req in @('Launcher.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json',
+                            'tools\install.bat','tools\CheckUpdate.bat','tools\Policies.bat',
                             'bin\brave.exe','bin\version.dll','bin\chrome++.ini',
                             'data\Local State','data\master_preferences')) {
             if (-not (Test-Path (Join-Path $relDir $req))) { throw "package is missing $req" }

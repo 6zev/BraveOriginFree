@@ -23,12 +23,8 @@ $ApiBase   = "https://api.github.com/repos/$OwnRepo"
 $BraveApi  = 'https://api.github.com/repos/brave/brave-browser'
 
 # Files a package refreshes inside an existing install (root-relative).
-$PACKAGE_FILES = @(
-    'install.bat', 'Launcher.bat', 'run.bat', 'Launch.bat',
-    'CheckUpdate.bat', 'FixShields.bat', 'Policies.bat', 'MakeDefault.bat',
-    'make-default.ps1', 'README.md', 'CHANGELOG.md', 'LICENSE'
-)
-$PACKAGE_DIRS = @('src', 'config')
+$PACKAGE_FILES = @('Launcher.bat', 'README.md', 'CHANGELOG.md', 'LICENSE')
+$PACKAGE_DIRS = @('src', 'config', 'tools')
 
 function Write-Info($m) { Write-Host ("  " + $m) -ForegroundColor Gray }
 function Write-Ok($m)   { Write-Host ("[O] " + $m) -ForegroundColor Green }

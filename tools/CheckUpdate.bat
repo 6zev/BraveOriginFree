@@ -12,7 +12,7 @@ echo     Brave Origin Free - Update
 echo  ============================================
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0src\update.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\src\update.ps1" %*
 set "RC=%ERRORLEVEL%"
 
 echo.

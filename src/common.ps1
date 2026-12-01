@@ -91,6 +91,8 @@ function Get-BofPath {
         LocalState = $local
         OriginExe  = (Join-Path $bin 'brave.exe')
         Launcher   = (Join-Path $root 'Launcher.bat')
+        ToolsDir   = (Join-Path $root 'tools')
+        Shortcut   = (Join-Path $root ($script:BofDisplayName + '.lnk'))
         VersionFile= (Join-Path $root 'version.txt')
     }
 }
@@ -767,6 +769,9 @@ function Set-BofProfileSeed {
     Set-BofPathRecord -RootDir $p.RootDir
     Set-BofMachineRecord -RootDir $p.RootDir
 
+    # So opening the package does not require walking into bin\.
+    $null = New-BofShortcut -RootDir $p.RootDir
+
     # Per-machine cookie key: restore before Brave starts, remember first-seen
     # key after. Without this a round trip A -> B -> A comes back with B's key
     # in Local State and every cookie encrypted on A is unreadable.
@@ -1229,6 +1234,49 @@ function Restore-BofCryptKeyForMachine {
     return 'restored'
 }
 
+function New-BofShortcut {
+    <#
+      Creates the "Brave Origin Free" shortcut next to Launcher.bat (and, with
+      -Desktop, on the desktop). The target is Launcher.bat with a minimised
+      window, so the guard still runs but the user never sees a console and
+      never has to walk into bin\.
+    #>
+    param(
+        [string]$RootDir,
+        [switch]$Desktop,
+        [switch]$Force
+    )
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $created = @()
+
+    $locations = @($p.Shortcut)
+    if ($Desktop) {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if (-not $desktop) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+        $locations += (Join-Path $desktop ($script:BofDisplayName + '.lnk'))
+    }
+
+    foreach ($lnk in $locations) {
+        if ((Test-Path -LiteralPath $lnk) -and -not $Force) { continue }
+        try {
+            $ws = New-Object -ComObject WScript.Shell
+            $sc = $ws.CreateShortcut($lnk)
+            $sc.TargetPath       = $p.Launcher
+            $sc.Arguments        = ''
+            $sc.WorkingDirectory = $p.RootDir
+            $sc.IconLocation     = ('{0},0' -f $p.OriginExe)
+            $sc.Description      = $script:BofDisplayName
+            $sc.WindowStyle      = 7      # minimised: the console never flashes
+            $sc.Save()
+            $created += $lnk
+        } catch {
+            # No COM (Linux, CI without desktop): silent, the launcher still works.
+        }
+    }
+    return $created
+}
+
 function Test-BofPortableByLoader {
     <#
       $true when Chrome++ is installed and configured, i.e. when chrome++.ini
@@ -1680,12 +1728,16 @@ function Get-BofLaunchersWithBadFlag {
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     # Only files that actually build a command line. Scanning this file
     # matches the flag inside its own comment and reports a false BROKEN.
-    $names = @('Launcher.bat', 'run.bat', 'Launch.bat', 'install.bat')
+    # Root launcher plus the maintenance .bat files (tools\). Scanning
+    # common.ps1 itself would match the flag inside its own comment.
+    $targets = @(Join-Path $p.RootDir 'Launcher.bat')
+    foreach ($n in @('install.bat', 'CheckUpdate.bat', 'FixShields.bat', 'Policies.bat', 'MakeDefault.bat')) {
+        $targets += (Join-Path (Join-Path $p.RootDir 'tools') $n)
+    }
     $hits = @()
-    foreach ($n in $names) {
-        $f = Join-Path $p.RootDir $n
+    foreach ($f in $targets) {
         if (Test-Path -LiteralPath $f) {
-            if ((Get-Content -LiteralPath $f -Raw) -match '--disable-component-update') { $hits += $n }
+            if ((Get-Content -LiteralPath $f -Raw) -match '--disable-component-update') { $hits += (Split-Path $f -Leaf) }
         }
     }
     # Unary comma keeps an empty result a real (empty) array.

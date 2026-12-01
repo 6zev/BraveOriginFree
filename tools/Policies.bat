@@ -14,7 +14,7 @@ setlocal
 title Brave Origin Free - Settings Policies
 color 0B
 
-set "APP_DIR=%~dp0"
+set "APP_DIR=%~dp0.."
 
 echo.
 echo  ============================================

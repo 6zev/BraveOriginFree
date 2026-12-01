@@ -7,7 +7,7 @@ setlocal
 title Brave Origin Free - Fix Shields Filter Lists
 color 0B
 
-set "APP_DIR=%~dp0"
+set "APP_DIR=%~dp0.."
 
 echo.
 echo  ============================================

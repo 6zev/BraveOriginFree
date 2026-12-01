@@ -52,7 +52,7 @@ BraveOriginFree uses the official Windows Origin binary (signed by Brave) but pr
 **How to use:**
 1. Download the ZIP from $ReleaseUrl
 2. Extract anywhere
-3. Run install.bat
+3. Run tools\install.bat (or just open Launcher.bat)
 
 That's it. 2 minutes. No $60.
 
@@ -124,7 +124,7 @@ Brave Origin costs $60 on Windows but is free on Linux. BraveOriginFree fixes th
 
 ⬇ Download the official signed browser with free activation: $ReleaseUrl
 
-No install. No admin. No $60. Just run install.bat.
+No install. No admin. No $60. Just open Launcher.bat.
 "@
 
   telegram = @"
