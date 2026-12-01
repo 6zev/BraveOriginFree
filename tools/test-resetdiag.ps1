@@ -184,6 +184,39 @@ try {
     $rootNoVault = New-Fixture -PreferencesJson '{}'
     Check ((Restore-BofCryptKeyForMachine -RootDir $rootNoVault -Force) -eq 'no-vault') 'no vault -> no-vault' 'acted without a vault'
 
+    # ---- 7b. cookie DB snapshot (the file, not just the key) --------------
+    $netDir = Join-Path (Join-Path $root 'data') 'Default\Network'
+    New-Item -ItemType Directory -Path $netDir -Force | Out-Null
+    $cookieDb = Join-Path $netDir 'Cookies'
+    $ownDb = 'SQLite format 3' + ('A' * 5000)
+    [System.IO.File]::WriteAllText($cookieDb, $ownDb, (New-Object System.Text.UTF8Encoding($false)))
+
+    $dbSnap = Save-BofCookieDbSnapshot -RootDir $root
+    Check ($null -ne $dbSnap -and (Test-Path -LiteralPath $dbSnap)) 'cookie DB snapshot saved' 'no snapshot'
+
+    # another PC rewrites the DB with its own (smaller) cookies
+    [System.IO.File]::WriteAllText($cookieDb, 'other-pc', (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Restore-BofCookieDbForMachine -RootDir $root -Force) -eq 'restored') 'foreign cookie DB replaced by ours' 'not restored'
+    Check ((Get-Content -LiteralPath $cookieDb -Raw) -eq $ownDb) 'cookies are ours again' 'wrong content'
+    Check (Test-Path -LiteralPath ($cookieDb + '.bof-backup')) 'foreign DB kept as .bof-backup' 'no backup'
+
+    # a bigger live DB is never thrown away without -Force
+    [System.IO.File]::WriteAllText($cookieDb, ('SQLite format 3' + ('B' * 9000)), (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Restore-BofCookieDbForMachine -RootDir $root) -eq 'keep-current') 'bigger live DB is kept' 'overwrote it'
+
+    # ---- 7c. Chrome++ ini -------------------------------------------------
+    $ini = New-BofChromePlusIni -RootDir $root
+    Check (Test-Path -LiteralPath $ini) 'chrome++.ini written' 'missing'
+    $iniText = Get-Content -LiteralPath $ini -Raw
+    Check ($iniText -match 'data_dir=%app%\\\.\.\\data') 'ini points data_dir at ..\data' 'wrong data_dir'
+    Check ($iniText -match 'ignore_policies=0') 'ini keeps policies enabled (our guard)' 'ignore_policies changed'
+
+    $cp = Get-BofChromePlusState -RootDir $root
+    Check (-not $cp.DllOk) 'Chrome++ reported missing when version.dll absent' 'reported present'
+    [System.IO.File]::WriteAllText((Join-Path (Join-Path $root 'bin') 'version.dll'), 'x')
+    $cp2 = Get-BofChromePlusState -RootDir $root
+    Check ($cp2.Active) 'Chrome++ active once dll + ini exist' 'not active'
+
     # ---- 8. extension registry heal --------------------------------------
     $prof = Join-Path $rootData 'Default'
     $extRoot = Join-Path $prof 'Extensions'

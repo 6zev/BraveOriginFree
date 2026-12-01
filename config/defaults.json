@@ -24,6 +24,8 @@
   "RebaselineOnMachineChange": false,
   "KeepCookieKeyPerMachine": true,
   "KeepExtensionBackup": true,
+  "KeepCookieDbPerMachine": true,
+  "UseChromePlus": true,
   "DisableEncryptionWin": false,
 
   "ExtraFlags": []

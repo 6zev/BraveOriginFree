@@ -227,6 +227,12 @@ data\.bof-vault\<pc+account hash>\extensions.json   # that PC's extension regist
 * The extension registry is snapshotted per machine; if Brave drops entries
   while `Extensions\<id>` still exists, they are merged back on the next launch
   (`Preferences.bof-ext-backup` keeps the pre-heal file).
+* `data\.bof-vault\<machine>\cookies\Cookies` is a copy of
+  `data\Default\Network\Cookies`. Restoring the key alone is not enough: the
+  other PC rewrites the database with its own cookies, so when the key is
+  foreign the database is put back as well (`Cookies.bof-backup` keeps the
+  rejected one). A live database that is bigger than the snapshot is never
+  overwritten without `-Force`.
 
 Both are on by default (`KeepCookieKeyPerMachine`, `KeepExtensionBackup`) and
 both are reported by `Launcher.bat --resetdiag`:
@@ -243,6 +249,39 @@ both are reported by `Launcher.bat --resetdiag`:
 > The snapshot starts the first time a machine launches this folder. An
 > extension that was already dropped before that cannot be re-registered from a
 > snapshot - install it once more, and it will survive the next round trip.
+
+### Chrome++ loader (optional, `Launcher.bat --chromeplus`)
+
+[Chrome++ Next](https://github.com/Bush2021/chrome_plus) is a `version.dll` that is loaded next to
+`brave.exe` and owns the portable data directory from inside the process, so the launcher no longer
+has to flash a console window and shortcuts/file associations work without a `.bat` wrapper. This
+repo can install it for you:
+
+```
+Launcher.bat --chromeplus      # downloads the newest Chrome++ release, drops version.dll in bin\
+                               # and writes bin\chrome++.ini
+```
+
+The generated `bin\chrome++.ini` is deliberately conservative:
+
+```ini
+data_dir=%app%\..\data          ; same profile the launcher uses
+cache_dir=%app%\..\data\cache
+command_line=                   ; our flag set stays in Get-BofFlags
+ignore_policies=0               ; 1 would silently disable the policy half of the reset guard
+suppress_false_upgrade_notification=1
+```
+
+`CheckUpdate.bat` reinstalls it after replacing `bin\` when `UseChromePlus` is true.
+
+What it does **not** do: Chrome++ is a loader. It has no effect on `os_crypt` (the DPAPI-bound
+cookie key), on the tracked-preference MACs behind "Brave reset these settings", or on the
+extension registry - those are the problems solved by `--disable-machine-id`, the policy layer and
+the per-machine vault above. Think of it as a nicer way to start the same browser, not as a fix.
+
+> The DLL is GPL-3.0 and is downloaded at install time, never bundled in this MIT-licensed repo.
+> Chrome++ targets Google Chrome; it currently works with the Brave Origin build shipped here, but
+> if a start fails, delete `bin\version.dll` and the launcher is back to the plain path.
 
 ### Why were the Shields filter lists disappearing?
 

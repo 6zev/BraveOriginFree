@@ -28,7 +28,13 @@ if /I "%~1"=="--resetdiag"  goto :resetdiag
 if /I "%~1"=="--tamper"     goto :tamper
 if /I "%~1"=="--untamper"   goto :untamper
 if /I "%~1"=="--rebaseline" goto :rebaseline
-if /I "%~1"=="--help"       goto :help
+if /I "%~1"=="--chromeplus" goto :chromeplus
+if /I "%~1"=="--help"       goto :chromeplus
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action chromeplus
+pause
+exit /b 0
+
+:help
 if /I "%~1"=="-?"           goto :help
 
 REM Default: silent launch (no console flash, browser starts in ~0.5s).

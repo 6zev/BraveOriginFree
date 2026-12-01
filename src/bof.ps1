@@ -25,13 +25,15 @@
   untamper    put the original Preferences back
   rebaseline  drop Secure Preferences so Chromium re-stamps the pref MACs
               instead of resetting DSE / homepage / pinned tabs / extensions
+  chromeplus  report / install the Chrome++ loader (version.dll + ini).
+              Loader only: it does not change cookies or the pref MACs.
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
-                 'resetdiag','tamper','untamper','rebaseline','help')]
+                 'resetdiag','tamper','untamper','rebaseline','chromeplus','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -72,6 +74,7 @@ function Show-BofHelp {
     Write-Host '  Launcher.bat --resetdiag    why "Brave reset these settings" happens'
     Write-Host '  Launcher.bat --tamper       force that dialog (test the guard)'
     Write-Host '  Launcher.bat --untamper     restore Preferences after --tamper'
+    Write-Host '  Launcher.bat --chromeplus   install Chrome++ (no console flash)'
     Write-Host '  Launcher.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
 }
@@ -142,6 +145,10 @@ function Show-BofStatus {
     Write-Host ' Shields' -ForegroundColor Cyan
     Write-Host ("   adblock cache {0} ({1} files)" -f $(if ($sh.CacheOk) { 'present' } else { 'empty' }), $sh.ListFiles) -ForegroundColor Gray
     if (@($bad).Count -gt 0) { Write-Host ("   [!] --disable-component-update in: {0}" -f ($bad -join ', ')) -ForegroundColor Yellow }
+    Write-Host ''
+    Write-Host ' Loader' -ForegroundColor Cyan
+    $cpState = Get-BofChromePlusState -RootDir $P.RootDir
+    Write-Host ("   Chrome++       {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Launcher.bat --chromeplus)' })) -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Reset guard baseline' -ForegroundColor Cyan
     $tp = Get-BofTrackedPrefState -RootDir $P.RootDir
@@ -297,6 +304,31 @@ function Invoke-BofTamper {
     return 0
 }
 
+function Invoke-BofChromePlus {
+    param([switch]$CheckOnly)
+
+    Show-BofBanner 'Chrome++ loader'
+    $state = Get-BofChromePlusState -RootDir $P.RootDir
+    Write-Host ("   version.dll    {0}" -f $(if ($state.DllOk) { 'present' } else { 'missing' })) -ForegroundColor Gray
+    Write-Host ("   chrome++.ini   {0}" -f $(if ($state.IniOk) { 'present' } else { 'missing' })) -ForegroundColor Gray
+    Write-Host ''
+    if ($CheckOnly) { return 0 }
+
+    try {
+        $tag = Install-BofChromePlus -RootDir $P.RootDir
+        Write-Host ("[O] Chrome++ {0} installed next to brave.exe." -f $tag) -ForegroundColor Green
+        Write-Host '    chrome++.ini: data_dir=..\data, cache_dir=..\data\cache, ignore_policies=0' -ForegroundColor Gray
+        Write-Host '    Re-run this after a Brave update (bin\ is replaced).' -ForegroundColor Gray
+    } catch {
+        Write-Host ("[x] {0}" -f $_.Exception.Message) -ForegroundColor Red
+        Write-Host '    Manual: newest .7z from https://github.com/Bush2021/chrome_plus/releases' -ForegroundColor Gray
+        Write-Host ('    -> copy version.dll into {0}, then run this again for the ini.' -f $P.BinDir) -ForegroundColor Gray
+        return 1
+    }
+    Write-Host ''
+    return 0
+}
+
 function Invoke-BofRebaseline {
     Show-BofBanner 'Dropping the pref-MAC baseline'
     if (Test-BofRunning) {
@@ -323,6 +355,7 @@ switch ($Action) {
     'tamper'    { exit (Invoke-BofTamper) }
     'untamper'  { exit (Invoke-BofTamper -Restore) }
     'rebaseline'{ exit (Invoke-BofRebaseline) }
+    'chromeplus'{ exit (Invoke-BofChromePlus -CheckOnly:$CheckOnly) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

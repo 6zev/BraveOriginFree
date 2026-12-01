@@ -213,6 +213,16 @@ try {
 
     Set-Content -LiteralPath $P.VersionFile -Value $latest -Encoding ASCII -NoNewline
     Write-Ok ("Updated to v{0}" -f $latest)
+
+    # bin\ was just replaced, and the Chrome++ loader lived in it.
+    if ((Get-BofDefaults).UseChromePlus) {
+        try {
+            $null = Install-BofChromePlus -RootDir $P.RootDir
+            Write-Info 'Chrome++ loader reinstalled next to the new brave.exe.'
+        } catch {
+            Write-Warn2 ("Chrome++ not reinstalled: {0} (run Launcher.bat --chromeplus)" -f $_.Exception.Message)
+        }
+    }
 } catch {
     Write-Err ("Install failed: {0}" -f $_.Exception.Message)
     Remove-Item -LiteralPath $P.BinDir -Recurse -Force -ErrorAction SilentlyContinue
