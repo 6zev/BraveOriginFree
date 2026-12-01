@@ -87,7 +87,40 @@ foreach ($ps1 in @(Get-ChildItem -LiteralPath $root -Recurse -Filter *.ps1 -File
     Check ($crlfOnly) ("{0} is CRLF" -f $ps1.Name) 'bare LF found'
 }
 
-# ---- 6. the shortcut name the seed/install step creates --------------------
+# ---- 6. cmd control flow ---------------------------------------------------
+# A `goto :label` without a matching label, or a mangled dispatch block, is
+# exactly how "double-click Brave.bat" ended up running --chromeplus and
+# pausing instead of opening the browser. Both are checked here.
+$allBats = @(Get-ChildItem -LiteralPath $root -Filter *.bat -File) +
+           @(Get-ChildItem -LiteralPath (Join-Path $root 'tools') -Filter *.bat -File)
+
+foreach ($bat in $allBats) {
+    $lines = @([System.IO.File]::ReadAllLines($bat.FullName))
+    $labels = @()
+    $gotos = @()
+    foreach ($line in $lines) {
+        if ($line -match '^\s*:([A-Za-z0-9_\-]+)') { $labels += $Matches[1].ToLowerInvariant() }
+        foreach ($m in [regex]::Matches($line, 'goto\s+:([A-Za-z0-9_\-]+)')) {
+            $gotos += $m.Groups[1].Value.ToLowerInvariant()
+        }
+    }
+    $dangling = @($gotos | Where-Object { $labels -notcontains $_ } | Select-Object -Unique)
+    Check (@($dangling).Count -eq 0) ("{0} has no dangling goto" -f $bat.Name) ('missing: ' + ($dangling -join ', '))
+}
+
+# The root launcher must launch by default: the block before the first label
+# may not run any other action.
+$brave = @([System.IO.File]::ReadAllLines((Join-Path $root 'Brave.bat')))
+$firstLabel = -1
+for ($i = 0; $i -lt $brave.Count; $i++) { if ($brave[$i] -match '^\s*:[A-Za-z0-9_\-]+') { $firstLabel = $i; break } }
+Check ($firstLabel -gt 0) 'Brave.bat defines labels after the dispatch block' 'no labels found'
+$defaultBlock = if ($firstLabel -gt 0) { ($brave[0..($firstLabel - 1)] -join "`n") } else { '' }
+Check ($defaultBlock -match '-Action launch') 'Brave.bat launches when called without a switch' 'default path does not launch'
+$defaultActions = @([regex]::Matches($defaultBlock, '-Action (\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+Check (@($defaultActions).Count -eq 1 -and $defaultActions[0] -eq 'launch') 'no other action runs on the default path' ('found: ' + ($defaultActions -join ', '))
+Check ($defaultBlock -match '--help"\s+goto :help') 'dispatch keeps --help -> :help' 'help dispatch mangled'
+
+# ---- 7. the shortcut name the seed/install step creates --------------------
 $defaults = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $root 'config') 'defaults.json') |
             ConvertFrom-Json
 Check ($null -ne $defaults) 'config\defaults.json parses' 'invalid JSON'

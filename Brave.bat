@@ -1,27 +1,31 @@
 @echo off
 REM ===========================================================================
-REM  BraveOriginFree - single launcher (Brave.bat)
+REM  BraveOriginFree - Brave.bat
 REM
-REM  Replaces run.bat + Launch.bat. They were byte-for-byte the same job with
-REM  two different flag lists, so half the "Brave reset these settings" reports
-REM  came from launching through the odd one out. One entry point, one flag set,
-REM  defined in src\common.ps1 -> Get-BofFlags.
+REM  The ONLY entry point at the package root. Double-click it and the browser
+REM  starts (silently). Everything else - status, maintenance, diagnostics - is
+REM  a switch on this same file, so there is exactly one code path:
 REM
-REM  Every path is relative to this file (%~dp0). Copy the folder to another
-REM  drive, USB stick or PC and it still works: src\bof.ps1 re-derives the
-REM  layout and re-asserts the settings the move would otherwise reset.
+REM      Brave.bat                  launch (quiet, no console flash)
+REM      Brave.bat --status         one-screen diagnostics
+REM      Brave.bat --help           list every switch
+REM
+REM  Maintenance entry points live in tools\ (install / CheckUpdate / ...).
+REM  Flags and paths come from src\common.ps1 (Get-BofFlags / Get-BofPath).
+REM  Never hard-code a path here, and never put quotes inside `set "VAR=..."`.
 REM ===========================================================================
 setlocal
 title Brave Origin Free
 color 0B
 
 set "APP_DIR=%~dp0"
-REM Never put quotes inside a `set "VAR=value"` pair: the closing quote ends the
-REM value there and the rest is truncated. Keep the script path separate.
+REM Keep the script path in its own variable: a quote inside `set "VAR=value"`
+REM would close the value early and truncate it.
 set "BOF_PS1=%APP_DIR%src\bof.ps1"
 
 if not exist "%BOF_PS1%" goto :nofiles
 
+REM ---- switch table --------------------------------------------------------
 if /I "%~1"=="--status"     goto :status
 if /I "%~1"=="--seed"       goto :seed
 if /I "%~1"=="--resetdiag"  goto :resetdiag
@@ -29,18 +33,15 @@ if /I "%~1"=="--tamper"     goto :tamper
 if /I "%~1"=="--untamper"   goto :untamper
 if /I "%~1"=="--rebaseline" goto :rebaseline
 if /I "%~1"=="--chromeplus" goto :chromeplus
-if /I "%~1"=="--help"       goto :chromeplus
-powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action chromeplus
-pause
-exit /b 0
-
-:help
+if /I "%~1"=="--help"       goto :help
 if /I "%~1"=="-?"           goto :help
 
-REM Default: silent launch (no console flash, browser starts in ~0.5s).
+REM ---- default: launch -----------------------------------------------------
+REM -Quiet keeps the console empty; the browser starts in well under a second.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action launch -Quiet
 exit /b %ERRORLEVEL%
 
+REM ---- switches ------------------------------------------------------------
 :status
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action status
 pause
@@ -70,6 +71,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action rebaseli
 pause
 exit /b 0
 
+:chromeplus
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action chromeplus
+pause
+exit /b 0
+
 :help
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action help
 pause
@@ -78,7 +84,7 @@ exit /b 0
 :nofiles
 echo.
 echo  [!] src\bof.ps1 not found next to this file.
-echo  [!] Extract the whole ZIP, then run install.bat first.
+echo  [!] Extract the whole ZIP, then run tools\install.bat first.
 echo.
 echo  looked in: "%BOF_PS1%"
 echo.
