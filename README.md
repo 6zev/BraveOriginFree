@@ -105,17 +105,46 @@ These settings were changed from outside of Brave. To protect you, Brave reset t
   Show home button
 ```
 
-A portable profile fails that comparison by design, because **the profile path is part of the identity**: open the same `data\` folder from another drive letter, copy it to a second PC, or launch it once without `--user-data-dir` and Brave sees "a different browser using my profile". The four items above are exactly the ones Brave considers security-sensitive, so they are the ones it resets — and "Show home button" comes back off every time you switch machine.
+That dialog is not Brave's opinion - it is Chromium's **tracked-preference** protection. A
+handful of prefs carry a MAC in `<profile>\Secure Preferences`; on load a mismatch resets the
+pref and its path is added to `prefs.tracked_preferences_reset`, which is what the settings page
+turns into the list above (`chrome/browser/ui/webui/settings/reset_settings_handler.cc`). Exactly
+five paths are tracked:
 
-Three things in this repo fix it:
+| pref path | shows up as |
+|---|---|
+| `default_search_provider_data` | Default Search Engine (DSE) |
+| `browser.show_home_button` | Show home button |
+| `homepage` | homepage |
+| `pinned_tabs` | Pinned tabs |
+| `extensions.settings` | Extension(s) |
 
-1. **One flag set.** `Launcher.bat` -> `src\common.ps1` -> `Get-BofFlags` is now the only command line that ever starts the browser (the shortcut and the default-browser registration point at the same `.bat`). Two different command lines was half the problem.
-2. **Registry policy** (`Policies.bat`). Policy values are authoritative: Brave will not "reset" them, and they need no network to hold. Writes `DefaultSearchProvider*`, `HomepageLocation` / `HomepageIsNewTabPage` / `ShowHomeButton`, `RestoreOnStartupURLs` and `ExtensionInstallForcelist` under
-   `HKLM\SOFTWARE\Policies\BraveSoftware\Brave` (or `HKCU\...` when not elevated).
-   Check it with `Policies.bat` -> 1, then `brave://policy`.
-3. **Launch-time seed** (`src\common.ps1`). The launcher writes `data\master_preferences` (search provider, homepage, home button, bookmark bar, pinned tabs), records a fingerprint of the folder path in `data\.bof-path`, and when the path changed it drops the `First Run` marker so those values are re-applied *before* the browser opens. No admin, works offline.
+On Windows the MAC key is derived from the **machine id** (computer name + machine SID,
+`services/preferences/tracked/device_id_win.cc`), so opening the same `data\` folder on another
+PC, or under another Windows account, invalidates every MAC at once: Brave calls that "changed
+from outside" and resets the lot.
 
-Everything the guard uses is configurable in **`config\defaults.json`** — that is the only file you need to edit:
+Four things in this repo handle it:
+
+1. **One flag set.** `Launcher.bat` -> `src\common.ps1` -> `Get-BofFlags` is the only command line
+   that ever starts the browser. It now also passes `--disable-machine-id` (a Brave switch that
+   stops deriving the pref-hash key from the machine) and appends
+   `ResetTamperedDefaultSearchEngine` to `--disable-features` (the DSE bubble next to the URL bar).
+2. **Registry policy** (`Policies.bat`). Policy values are authoritative: they win over the
+   profile, survive a reset and need no network. Writes `DefaultSearchProvider*`,
+   `HomepageLocation` / `HomepageIsNewTabPage` / `ShowHomeButton`, `RestoreOnStartupURLs` and
+   `ExtensionInstallForcelist` under `HKLM\SOFTWARE\Policies\BraveSoftware\Brave`
+   (or `HKCU\...` when not elevated). Check with `Policies.bat` -> 1, then `brave://policy`.
+3. **Launch-time seed** (`src\common.ps1`). Writes `data\master_preferences` (search provider,
+   homepage, home button, bookmark bar, pinned tabs), records the folder path in `data\.bof-path`
+   and the PC+account in `data\.bof-machine`, and re-seeds `First Run` when either changed. No
+   admin, works offline.
+4. **Optional re-baseline.** With `"RebaselineOnMachineChange": true` the launcher deletes
+   `Secure Preferences` when it notices a new PC/account, so Brave re-stamps fresh MACs from the
+   current values instead of resetting anything. Off by default (it also drops the anti-hijack
+   baseline). Same thing by hand: `Launcher.bat --rebaseline`.
+
+Everything the guard uses is configurable in **`config\defaults.json`**:
 
 ```json
 {
@@ -124,11 +153,48 @@ Everything the guard uses is configurable in **`config\defaults.json`** — that
   "ShowHomeButton": true,
   "PinnedTabs": [],
   "Extensions": ["<extension-id>;<update-url>"],
-  "ResetGuard": true
+  "ResetGuard": true,
+  "DisableMachineId": true,
+  "DisableTamperedDseReset": true,
+  "RebaselineOnMachineChange": false,
+  "DisableEncryptionWin": false
 }
 ```
 
-> Pinned tabs: Brave has no policy that pins tabs to the tab strip, so they are kept through `master_preferences` + the seed above. The reset toast itself is stopped by the policy values.
+> Pinned tabs: Brave has no policy that pins tabs to the tab strip, so they are kept through
+> `master_preferences` + the seed above. The policy values still stop the *reset*; the popup is
+> stopped by `--disable-machine-id` / the re-baseline above.
+
+### Force the popup back (so you can verify the fix)
+
+```
+Launcher.bat --resetdiag     # what got reset, when, and whether cookies still decrypt here
+Launcher.bat --tamper       # edits the 5 tracked prefs like a foreign program would
+                            # -> start Launcher.bat: the dialog must appear
+Launcher.bat --untamper     # restore Preferences from Preferences.bof-tamper-backup
+Launcher.bat --rebaseline   # drop Secure Preferences so Brave re-stamps the MACs
+```
+
+`--tamper` touches `browser.show_home_button`, `homepage` and `pinned_tabs`, which is enough for
+Chromium to list them in the dialog. Because `--disable-machine-id` keeps the *plain* MAC check
+alive, a real external edit is still detected - which is exactly why the tamper action is a
+reliable test of the guard instead of a way around it.
+
+### My accounts are logged out too / cookies are gone
+
+Same root cause, different symptom: cookies live in `data\Default\Network\Cookies`, encrypted with
+a key from `Local State` -> `os_crypt.encrypted_key` (DPAPI, bound to the Windows user + machine)
+and, on current builds, `os_crypt.app_bound_encrypted_key` (bound to the app path as well). Move
+the folder to another PC or another Windows account and the key cannot be decrypted, so Chromium
+discards every cookie it cannot read: all sessions are gone, not because Brave reset them.
+
+`Launcher.bat --resetdiag` reports this directly (`DPAPI key on this PC: decryptable /
+NOT decryptable`). There is no runtime switch that turns cookie encryption off in current Brave:
+`--disable-encryption-win` is still declared in `brave_switches.h` but no code consumes it any
+more (verified against brave-core master), so the flag exists in `config\defaults.json` for builds
+that honour it and is off by default. Practical options: keep the folder on one machine, or
+re-login once on the machine you use and carry on from there (`Brave Sync` / exported passwords
+cover the rest).
 
 ### Why were the Shields filter lists disappearing?
 

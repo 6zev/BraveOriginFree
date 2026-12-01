@@ -18,12 +18,20 @@
               -Diagnose maps to its -Status switch
   update      update check / install                        -> handled by src\update.ps1
   default     register as default browser surface           -> handled by make-default.ps1
+  resetdiag   why "Brave reset these settings" appears, what got reset, and
+              whether cookies can still be decrypted on this machine
+  tamper      reproduce that dialog on purpose (edits the tracked prefs of a
+              closed profile, backup kept next to Preferences)
+  untamper    put the original Preferences back
+  rebaseline  drop Secure Preferences so Chromium re-stamps the pref MACs
+              instead of resetting DSE / homepage / pinned tabs / extensions
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default','help')]
+    [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
+                 'resetdiag','tamper','untamper','rebaseline','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -60,6 +68,11 @@ function Show-BofHelp {
     Write-Host '  CheckUpdate.bat         update to the newest Brave Origin build'
     Write-Host '  FixShields.bat          repair Shields filter lists'
     Write-Host '  MakeDefault.bat         register as default browser'
+    Write-Host ''
+    Write-Host '  Launcher.bat --resetdiag    why "Brave reset these settings" happens'
+    Write-Host '  Launcher.bat --tamper       force that dialog (test the guard)'
+    Write-Host '  Launcher.bat --untamper     restore Preferences after --tamper'
+    Write-Host '  Launcher.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
 }
 
@@ -130,6 +143,13 @@ function Show-BofStatus {
     Write-Host ("   adblock cache {0} ({1} files)" -f $(if ($sh.CacheOk) { 'present' } else { 'empty' }), $sh.ListFiles) -ForegroundColor Gray
     if (@($bad).Count -gt 0) { Write-Host ("   [!] --disable-component-update in: {0}" -f ($bad -join ', ')) -ForegroundColor Yellow }
     Write-Host ''
+    Write-Host ' Reset guard baseline' -ForegroundColor Cyan
+    $tp = Get-BofTrackedPrefState -RootDir $P.RootDir
+    $mc = Test-BofMachineChanged -RootDir $P.RootDir
+    Write-Host ("   MAC baseline   {0}" -f $(if ($tp.SecurePreferencesExists) { 'Secure Preferences present' } else { 'absent (Chromium re-baselines)' })) -ForegroundColor Gray
+    Write-Host ("   machine        {0}" -f $(if ($mc -eq $true) { 'CHANGED since last launch' } elseif ($mc -eq $false) { 'same PC / account' } else { 'not recorded yet' })) -ForegroundColor Gray
+    Write-Host ("   last reset     {0}" -f $(if (@($tp.ResetList).Count -gt 0) { (@($tp.ResetList) -join ', ') } else { 'none recorded' })) -ForegroundColor Gray
+    Write-Host ''
     Write-Host ' Settings policies' -ForegroundColor Cyan
     if ($pol) {
         Write-Host ("   HKLM        {0}" -f $pol.Machine) -ForegroundColor Gray
@@ -145,8 +165,135 @@ function Show-BofStatus {
     Write-Host ''
 }
 
+function Show-BofResetDiag {
+    Show-BofBanner 'Diagnostics - "Brave reset these settings"'
+
+    $d  = Get-BofDefaults
+    $st = Get-BofTrackedPrefState -RootDir $P.RootDir
+    $ck = Get-BofCookieCryptoState -RootDir $P.RootDir
+    $mc = Test-BofMachineChanged -RootDir $P.RootDir
+
+    Write-Host ' Profile' -ForegroundColor Cyan
+    Write-Host ("   Preferences        {0}" -f $(if ($st.PreferencesExists) { $st.Preferences } else { 'missing - start Brave once' })) -ForegroundColor Gray
+    Write-Host ("   MAC baseline       {0}" -f $(if ($st.SecurePreferencesExists) { 'Secure Preferences present' } else { 'absent - Chromium re-baselines on next start' })) -ForegroundColor Gray
+    Write-Host ("   machine record     {0}" -f $(if ($mc -eq $true) { 'CHANGED PC / Windows account since last launch' } elseif ($mc -eq $false) { 'same PC / account as last launch' } else { 'not recorded yet (first launch here)' })) -ForegroundColor Gray
+
+    Write-Host ''
+    Write-Host ' What Chromium last reset (this is what builds the dialog)' -ForegroundColor Cyan
+    if (@($st.ResetList).Count -eq 0) {
+        Write-Host '   nothing recorded (prefs.tracked_preferences_reset is empty)' -ForegroundColor Gray
+    } else {
+        if ($st.ResetTimeUtc) {
+            Write-Host ("   at {0:yyyy-MM-dd HH:mm} UTC" -f [datetime]$st.ResetTimeUtc) -ForegroundColor Gray
+        }
+        foreach ($path in @($st.ResetList)) {
+            $label = Get-BofProp -InputObject $script:BofTrackedPrefs -Name $path
+            if (-not $label) { $label = 'other tracked pref' }
+            Write-Host ("   - {0}   ({1})" -f $path, $label) -ForegroundColor Gray
+        }
+    }
+
+    Write-Host ''
+    Write-Host ' Tracked values right now' -ForegroundColor Cyan
+    foreach ($path in @($st.Values.Keys)) {
+        $value = $st.Values[$path]
+        if ($null -eq $value) { $value = '<null>' }
+        if ($value -is [System.Array]) {
+            $text = ('[{0} item(s)] {1}' -f @($value).Count, (@($value) -join ', '))
+        } elseif (Test-BofObject $value) {
+            $text = ('<object: {0} key(s)>' -f @($value.PSObject.Properties).Count)
+        } else {
+            $text = [string]$value
+        }
+        if ($text.Length -gt 70) { $text = $text.Substring(0, 67) + '...' }
+        Write-Host ("   {0,-30} {1}" -f $path, $text) -ForegroundColor Gray
+    }
+
+    Write-Host ''
+    Write-Host ' Switches used by the next launch' -ForegroundColor Cyan
+    Write-Host ("   --disable-machine-id                {0}" -f $(if ($d.DisableMachineId) { 'ON  (pref MAC not machine-bound)' } else { 'off' })) -ForegroundColor Gray
+    Write-Host ("   --disable-features=...DseReset      {0}" -f $(if ($d.DisableTamperedDseReset) { 'ON  (DSE bubble suppressed)' } else { 'off' })) -ForegroundColor Gray
+    Write-Host ("   --disable-encryption-win            {0}" -f $(if ($d.DisableEncryptionWin) { 'ON' } else { 'off (no-op on 1.102.x anyway)' })) -ForegroundColor Gray
+    Write-Host ("   rebaseline on machine change        {0}" -f $(if ($d.RebaselineOnMachineChange) { 'ON' } else { 'off' })) -ForegroundColor Gray
+
+    Write-Host ''
+    Write-Host ' Cookies / sessions (the "all my accounts got logged out" part)' -ForegroundColor Cyan
+    Write-Host ("   Local State os_crypt   {0}" -f $(if ($ck.HasOsCrypt) { $(if ($ck.EncryptedKey) { 'encrypted_key present' } else { 'no encrypted_key' }) } else { 'no os_crypt block' })) -ForegroundColor Gray
+    Write-Host ("   DPAPI key on this PC   {0}" -f $ck.KeyState) -ForegroundColor $(if ($ck.KeyState -eq 'NOT decryptable') { 'Yellow' } else { 'Gray' })
+    Write-Host ("   app-bound key          {0}" -f $(if ($ck.AppBoundKey) { 'present (v20, bound to this Windows user + app path)' } else { 'absent' })) -ForegroundColor Gray
+    Write-Host ("   cookie DB              {0}" -f $(if ($ck.CookieDbExists) { ('{0:N0} bytes, {1:yyyy-MM-dd HH:mm}' -f $ck.CookieDbBytes, $ck.CookieDbTime) } else { 'missing' })) -ForegroundColor Gray
+
+    Write-Host ''
+    Write-Host ' What to do' -ForegroundColor Cyan
+    if ($ck.KeyState -eq 'NOT decryptable') {
+        Write-Host '   The cookie key in Local State was sealed by another Windows account or PC.' -ForegroundColor Yellow
+        Write-Host '   Brave cannot read it, so it drops every cookie on the next start: that is' -ForegroundColor Yellow
+        Write-Host '   exactly why all accounts are logged out. Nothing can decrypt it here -' -ForegroundColor Yellow
+        Write-Host '   log in once on this machine and keep this folder on this machine from then on.' -ForegroundColor Yellow
+    }
+    if (@($st.ResetList).Count -gt 0) {
+        Write-Host '   A dialog will show until the recorded reset is 5 days old or one of the' -ForegroundColor Gray
+        Write-Host '   tracked values matches again; --rebaseline stops the next one.' -ForegroundColor Gray
+    }
+    if (-not $d.DisableMachineId) {
+        Write-Host '   DisableMachineId is off: any folder move to another PC will reset the 5 tracked prefs.' -ForegroundColor Yellow
+    }
+    Write-Host '   Reproduce on demand: Launcher.bat --tamper   (undo: --untamper)' -ForegroundColor Gray
+    Write-Host ''
+}
+
+function Invoke-BofTamper {
+    param([switch]$Restore)
+
+    Show-BofBanner $(if ($Restore) { 'Restoring Preferences (undo --tamper)' } else { 'Forcing "Brave reset these settings"' })
+    try {
+        $result = Invoke-BofTamperTrackedPrefs -RootDir $P.RootDir -Restore:$Restore
+    } catch {
+        Write-Host ("[x] {0}" -f $_.Exception.Message) -ForegroundColor Red
+        return 1
+    }
+
+    if ($Restore) {
+        Write-Host '[O] Preferences restored from Preferences.bof-tamper-backup.' -ForegroundColor Green
+        Write-Host '    Start Launcher.bat: no reset should be reported.' -ForegroundColor Gray
+    } else {
+        Write-Host ("[O] Tampered: {0}" -f $result) -ForegroundColor Green
+        Write-Host '    Backup: Preferences.bof-tamper-backup' -ForegroundColor Gray
+        Write-Host ''
+        Write-Host '    Now start Launcher.bat. Chromium sees the MACs no longer match, resets' -ForegroundColor Gray
+        Write-Host '    those settings and Brave shows the dialog. Check with --resetdiag.' -ForegroundColor Gray
+        Write-Host '    Undo: Launcher.bat --untamper' -ForegroundColor Gray
+    }
+    Write-Host ''
+    return 0
+}
+
+function Invoke-BofRebaseline {
+    Show-BofBanner 'Dropping the pref-MAC baseline'
+    if (Test-BofRunning) {
+        Write-Host '[~] Closing Brave first...' -ForegroundColor Yellow
+        if (-not (Stop-BofBrowser)) {
+            Write-Host '[x] Brave is still running - close it and retry.' -ForegroundColor Red
+            return 1
+        }
+    }
+    if (Remove-BofSecurePreferences -RootDir $P.RootDir) {
+        Write-Host '[O] Secure Preferences removed (backup: Secure Preferences.bof-backup).' -ForegroundColor Green
+        Write-Host '    Brave re-stamps the MACs from the current values on the next start,' -ForegroundColor Gray
+        Write-Host '    so nothing is reported as changed from outside.' -ForegroundColor Gray
+    } else {
+        Write-Host '[~] No Secure Preferences yet - nothing to drop.' -ForegroundColor Gray
+    }
+    Write-Host ''
+    return 0
+}
+
 switch ($Action) {
-    'help'    { Show-BofHelp; exit 0 }
+    'help'      { Show-BofHelp; exit 0 }
+    'resetdiag' { Show-BofResetDiag; exit 0 }
+    'tamper'    { exit (Invoke-BofTamper) }
+    'untamper'  { exit (Invoke-BofTamper -Restore) }
+    'rebaseline'{ exit (Invoke-BofRebaseline) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

@@ -17,5 +17,12 @@
   "BlockThirdPartyExtensions": false,
 
   "ResetGuard": true,
+
+  "_reset": "Reset guard / 'Brave reset these settings'. Read src/common.ps1 for the why.",
+  "DisableMachineId": true,
+  "DisableTamperedDseReset": true,
+  "RebaselineOnMachineChange": false,
+  "DisableEncryptionWin": false,
+
   "ExtraFlags": []
 }

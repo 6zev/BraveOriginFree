@@ -4,7 +4,21 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+### Added
+- **`Launcher.bat --resetdiag` / `--tamper` / `--untamper` / `--rebaseline`** — the "Brave reset these settings" popup is now inspectable and reproducible.
+  - `--resetdiag` prints the profile paths, `prefs.tracked_preferences_reset` + `prefs.preference_reset_time` (with the friendly name of every reset pref), the current value of the five tracked prefs, which switches the next launch will use, and whether the cookie key in `Local State` still decrypts **on this machine**.
+  - `--tamper` edits `browser.show_home_button`, `homepage` and `pinned_tabs` the way a foreign program would (backup: `Preferences.bof-tamper-backup`), so the dialog appears on the next launch — that is the regression test for the guard itself. `--untamper` restores it byte for byte.
+  - `--rebaseline` deletes `Secure Preferences` so Chromium re-stamps the pref MACs from the current values instead of resetting them (backup kept).
+- `--disable-machine-id` is now part of the standard flag set, and `ResetTamperedDefaultSearchEngine` is appended to the single `--disable-features=` line.
+- `data\.bof-machine` records the PC + Windows account; `config\defaults.json` gained `DisableMachineId`, `DisableTamperedDseReset`, `RebaselineOnMachineChange` and `DisableEncryptionWin`.
+- `tools/test-resetdiag.ps1`: 29 fixtures over the new code (missing/empty/realistic `Preferences`, array-preserving reads, tamper→restore byte equality, re-baseline, machine fingerprint, cookie-key probe). CI runs it before packaging.
+
 ### Fixed
+- `ProfileDir` pointed at `data\User Data`, but `--user-data-dir` is `data\` so Chromium keeps the profile in `data\Default`. The reset guard therefore believed the profile was new on every launch and re-seeded `master_preferences` / `First Run` each time.
+- `Get-BofProp` / `Get-BofJsonPath` unrolled one-element JSON arrays into a plain string; a profile with a single pinned tab was read as text.
+- `--disable-encryption-win` was documented as the fix for cookies; verified against brave-core master that the switch is still declared but no code consumes it, so it is now off by default and documented as a no-op on 1.102.x.
+
+### Fixed (previous)
 - **Launcher crash: `The property 'show_home_button' cannot be found on this object.`** (seen on v1.102.49)
   `src\common.ps1` runs under `Set-StrictMode -Version 2.0`, which turns every read of a property that does not exist yet into a terminating error — and `data\Local State` only gains `browser\show_home_button` once the browser has run. So the *second* launch through `Launcher.bat` / `Launch.bat` died inside `Set-BofProfileSeed` **before `brave.exe` started**, and in `-Quiet` mode it looked like "the launcher does nothing".
   - New `Get-BofProp` / `Set-BofProp` / `Test-BofObject` helpers in `src\common.ps1`; every Local State read (`brave.origin.purchase_validated`, `browser.show_home_button`, `skus.state.67`, `protocol_handler`) goes through them. Missing key = "not set yet", never an exception.

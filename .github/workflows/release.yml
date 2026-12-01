@@ -28,7 +28,7 @@ jobs:
       # Gate: a script that throws under StrictMode must never reach a release.
       # v1.102.49 shipped a launcher that died on the second start with
       # "The property 'show_home_button' cannot be found on this object."
-      - name: Test (parse + StrictMode fixtures)
+      - name: Test (parse + StrictMode + reset fixtures)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -36,6 +36,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tools\verify-ps1.ps1 reported parse errors' }
           & .\tools\test-strictmode.ps1
           if ($LASTEXITCODE -ne 0) { throw 'tools\test-strictmode.ps1 reported a StrictMode regression' }
+          & .\tools\test-resetdiag.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'tools\test-resetdiag.ps1 reported a reset-diagnostic regression' }
 
       - name: Resolve version
         id: ver

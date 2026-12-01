@@ -22,10 +22,14 @@ set "BOF_PS1=%APP_DIR%src\bof.ps1"
 
 if not exist "%BOF_PS1%" goto :nofiles
 
-if /I "%~1"=="--status" goto :status
-if /I "%~1"=="--seed"   goto :seed
-if /I "%~1"=="--help"   goto :help
-if /I "%~1"=="-?"       goto :help
+if /I "%~1"=="--status"     goto :status
+if /I "%~1"=="--seed"       goto :seed
+if /I "%~1"=="--resetdiag"  goto :resetdiag
+if /I "%~1"=="--tamper"     goto :tamper
+if /I "%~1"=="--untamper"   goto :untamper
+if /I "%~1"=="--rebaseline" goto :rebaseline
+if /I "%~1"=="--help"       goto :help
+if /I "%~1"=="-?"           goto :help
 
 REM Default: silent launch (no console flash, browser starts in ~0.5s).
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action launch -Quiet
@@ -38,6 +42,26 @@ exit /b 0
 
 :seed
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action seed
+exit /b 0
+
+:resetdiag
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action resetdiag
+pause
+exit /b 0
+
+:tamper
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action tamper
+pause
+exit /b 0
+
+:untamper
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action untamper
+pause
+exit /b 0
+
+:rebaseline
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action rebaseline
+pause
 exit /b 0
 
 :help

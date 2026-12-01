@@ -48,8 +48,8 @@ function Get-BofPath {
       RootDir    repo / package root (contains Launcher.bat, bin, data)
       SrcDir     <root>\src
       BinDir     <root>\bin                (brave.exe lives here)
-      DataDir    <root>\data               (profile: Local State, User Data)
-      ProfileDir <root>\data\User Data     (the real --profile-directory)
+      DataDir    <root>\data               (the --user-data-dir: Local State, Default\)
+      ProfileDir <root>\data\Default       (the real profile: Preferences, Secure Preferences)
     #>
     param([string]$RootDir)
 
@@ -70,7 +70,10 @@ function Get-BofPath {
 
     $bin       = Join-Path $root 'bin'
     $data      = Join-Path $root 'data'
-    $profileD  = Join-Path $data 'User Data'
+    # --user-data-dir is <root>\data, so Chromium keeps the profile IN
+    # <root>\data\Default. The old 'User Data' guess never existed on disk,
+    # which made the reset guard re-seed on every single launch.
+    $profileD  = Join-Path $data 'Default'
     $local     = Join-Path $data 'Local State'
 
     return [pscustomobject]@{
@@ -80,6 +83,9 @@ function Get-BofPath {
         BinDir     = $bin
         DataDir    = $data
         ProfileDir = $profileD
+        Preferences = (Join-Path $profileD 'Preferences')
+        SecurePreferences = (Join-Path $profileD 'Secure Preferences')
+        MachineRecord = (Join-Path $data '.bof-machine')
         LocalState = $local
         OriginExe  = (Join-Path $bin 'brave.exe')
         Launcher   = (Join-Path $root 'Launcher.bat')
@@ -155,12 +161,17 @@ function Get-BofProp {
 
     # Hashtable / [ordered] hash: PSObject.Properties does not expose the keys.
     if ($InputObject -is [System.Collections.IDictionary]) {
-        if ($InputObject.Contains($Name)) { return $InputObject[$Name] }
-        return $Default
+        if (-not $InputObject.Contains($Name)) { return $Default }
+        $dictValue = $InputObject[$Name]
+        if ($dictValue -is [System.Array]) { return ,$dictValue }
+        return $dictValue
     }
 
     $prop = $InputObject.PSObject.Properties[$Name]
     if ($null -eq $prop) { return $Default }
+    # Return the array itself, not its elements: a one-element JSON array would
+    # otherwise be unrolled by the pipeline into a plain string.
+    if ($prop.Value -is [System.Array]) { return ,$prop.Value }
     return $prop.Value
 }
 
@@ -293,7 +304,24 @@ function Get-BofDefaults {
         RestoreOnStartupUrls          = @()
         DeveloperMode                 = 'auto'
         ExtraFlags                    = @()
+
+        # Reset guard + the "Brave reset these settings" popup.
         ResetGuard                    = $true
+        # Brave switch: stop deriving the pref-hash key from the machine id, so
+        # a portable profile that moves to another PC is not treated as
+        # tampered. See brave_switches.h kDisableMachineId.
+        DisableMachineId              = $true
+        # Brave switch kDisableEncryptionWin. NOTE (verified 2026-12 against
+        # brave-core master): the switch is still declared in brave_switches.h
+        # but NO code consumes it any more, so it is a no-op on 1.102.x. Left
+        # as an opt-in for builds that still honour it.
+        DisableEncryptionWin          = $false
+        # Chromium feature ResetTamperedDefaultSearchEngine: the DSE bubble.
+        DisableTamperedDseReset       = $true
+        # Opt-in: when the folder is opened on another machine, drop the MAC
+        # baseline (secure preferences) so nothing looks tampered. Off by
+        # default: it also drops the anti-hijack baseline.
+        RebaselineOnMachineChange     = $false
     }
 
     if ($d) {
@@ -324,6 +352,17 @@ function Get-BofFlags {
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $d = Get-BofDefaults -RootDir $p.RootDir
 
+    # One --disable-features line. ResetTamperedDefaultSearchEngine is the
+    # Chromium feature behind the "Your search engine was changed from outside
+    # of Brave" bubble (search_engines_switches.cc, enabled by default).
+    $featureOff = @(
+        'BraveRewards', 'BraveWallet', 'BraveLeoAI', 'BraveNews', 'BraveTalk',
+        'BraveVPN', 'BraveTor', 'BraveP3A', 'BraveAds', 'Playlist',
+        'CryptoWallets', 'NativeBraveWallet', 'BraveNTPBrandedWallpaper',
+        'BraveTogether', 'BraveSpeedreader'
+    )
+    if ($d.DisableTamperedDseReset) { $featureOff += 'ResetTamperedDefaultSearchEngine' }
+
     $flags = @(
         ('--user-data-dir="{0}"' -f $p.DataDir)
         '--no-first-run'
@@ -333,7 +372,7 @@ function Get-BofFlags {
         # which is one of the things Brave treats as "changed from outside".
         '--no-protocol-handler-intent'
         # Suppress the in-product variant of the same prompt.
-        '--disable-features=BraveRewards,BraveWallet,BraveLeoAI,BraveNews,BraveTalk,BraveVPN,BraveTor,BraveP3A,BraveAds,Playlist,CryptoWallets,NativeBraveWallet,BraveNTPBrandedWallpaper,BraveTogether,BraveSpeedreader'
+        ('--disable-features={0}' -f ($featureOff -join ','))
         '--disable-brave-rewards'
         '--disable-brave-wallet'
         '--disable-brave-leo-ai'
@@ -346,6 +385,12 @@ function Get-BofFlags {
         ('--disk-cache-dir="{0}"' -f (Join-Path $p.DataDir 'cache'))
         ('--crash-dumps-dir="{0}"' -f (Join-Path $p.DataDir 'crash'))
     )
+
+    # Machine-independent pref hashing + no DPAPI binding: this is what keeps
+    # a USB-stick profile from being "reset because it changed outside Brave"
+    # after it moves to another PC.
+    if ($d.DisableMachineId)     { $flags += '--disable-machine-id' }
+    if ($d.DisableEncryptionWin) { $flags += '--disable-encryption-win' }
 
     foreach ($extra in @($d.ExtraFlags)) {
         if (-not [string]::IsNullOrWhiteSpace($extra)) { $flags += $extra.Trim() }
@@ -592,17 +637,19 @@ function Set-BofProfileSeed {
     $d = Get-BofDefaults -RootDir $p.RootDir
 
     $report = [ordered]@{
-        PathChanged  = $false
-        Seeded       = $false
-        ActivationOk = $false
-        MasterPrefs  = $null
-        Report       = ''
+        PathChanged    = $false
+        MachineChanged = $false
+        Rebaselined    = $false
+        Seeded         = $false
+        ActivationOk   = $false
+        MasterPrefs    = $null
+        Report         = ''
     }
 
     if (-not $d.ResetGuard) { return [pscustomobject]$report }
 
-    # Only data\ itself. Creating data\User Data here would make a brand-new
-    # profile look "existing" on the next launch and hide a real path move.
+    # Only data\ itself. Creating the profile directory here would make a
+    # brand-new profile look "existing" on the next launch and hide a move.
     if (-not (Test-Path -LiteralPath $p.DataDir)) {
         New-Item -ItemType Directory -Path $p.DataDir -Force | Out-Null
     }
@@ -610,13 +657,31 @@ function Set-BofProfileSeed {
     $changed = Test-BofPathChanged -RootDir $p.RootDir
     $report.PathChanged = ($changed -eq $true)
 
+    # Different PC or Windows account: the tracked-pref MAC key is derived from
+    # the machine id, so this is the case Brave reads as "changed from outside"
+    # (and, for cookies, the case where the DPAPI key no longer decrypts).
+    $machineChanged = Test-BofMachineChanged -RootDir $p.RootDir
+    $report.MachineChanged = ($machineChanged -eq $true)
+
     # Decide BEFORE writing anything: Set-BofActivation / New-BofMasterPreferences
-    # create data\ and data\User Data as a side effect, so testing the profile
-    # afterwards always reports "new" and re-seeds on every single launch.
+    # create data\ and the profile directory as a side effect, so testing the
+    # profile afterwards always reports "new" and re-seeds on every launch.
     $firstRun  = Join-Path $p.DataDir 'First Run'
     $needsSeed = ($changed -eq $true) -or
                  (-not (Test-Path -LiteralPath $p.ProfileDir)) -or
-                 (-not (Test-Path -LiteralPath (Join-Path $p.ProfileDir 'Preferences')))
+                 (-not (Test-Path -LiteralPath $p.Preferences))
+
+    # Opt-in (config: RebaselineOnMachineChange): drop the stale MAC baseline
+    # instead of letting Chromium reset DSE / homepage / pinned tabs /
+    # extensions on the first start on the new machine.
+    if ($machineChanged -eq $true -and $d.RebaselineOnMachineChange) {
+        $report.Rebaselined = [bool](Remove-BofSecurePreferences -RootDir $p.RootDir)
+        $needsSeed = $true
+        if (-not $Quiet) {
+            Write-Host ('[~] Opened on another machine - dropped the stale settings baseline{0}.' -f
+                $(if ($report.Rebaselined) { ' (Secure Preferences rebuilt by Brave)' } else { '' })) -ForegroundColor Yellow
+        }
+    }
 
     $report.ActivationOk = [bool](Set-BofActivation -RootDir $p.RootDir)
     $report.MasterPrefs  = New-BofMasterPreferences -RootDir $p.RootDir
@@ -634,6 +699,7 @@ function Set-BofProfileSeed {
     }
 
     Set-BofPathRecord -RootDir $p.RootDir
+    Set-BofMachineRecord -RootDir $p.RootDir
 
     # Keep the cookie-state flag consistent with --no-protocol-handler-intent.
     $las = Read-BofJson -Path $p.LocalState
@@ -659,6 +725,333 @@ function Set-BofProfileSeed {
     }
 
     return [pscustomobject]$report
+}
+
+# ---------------------------------------------------------------------------
+# "Brave reset these settings" - state, forced repro, cookie-key health
+# ---------------------------------------------------------------------------
+# Chromium tracks a handful of hijack-sensitive prefs with a MAC stored in
+# <profile>\Secure Preferences (services/preferences/tracked/pref_hash_filter.cc
+# -> EnforceAndReport). A mismatch resets the pref and records its path in
+# prefs.tracked_preferences_reset; the settings page turns that list into the
+#
+#   These settings were changed from outside of Brave. To protect you, Brave
+#   reset them.   [Default Search Engine (DSE) / Extension(s) / Pinned tabs /
+#                 Show home button]
+#
+# dialog (chrome/browser/ui/webui/settings/reset_settings_handler.cc:220-245).
+# The five tracked paths and the label each one produces:
+$script:BofTrackedPrefs = [ordered]@{
+    'default_search_provider_data' = 'Default Search Engine (DSE)'
+    'browser.show_home_button'     = 'Show home button'
+    'homepage'                     = 'homepage'
+    'pinned_tabs'                  = 'Pinned tabs'
+    'extensions.settings'          = 'Extension(s)'
+}
+
+function Get-BofJsonPath {
+    <#
+      Dotted-path read on a JSON object, StrictMode-safe through Get-BofProp.
+      Get-BofJsonPath $prefs 'browser.show_home_button'
+    #>
+    param(
+        $InputObject,
+        [Parameter(Mandatory)][string]$Path,
+        $Default = $null
+    )
+
+    $node = $InputObject
+    foreach ($part in $Path.Split('.')) {
+        if ($null -eq $node) { return $Default }
+        $node = Get-BofProp -InputObject $node -Name $part
+        if ($null -eq $node) { return $Default }
+    }
+    # A one-element JSON array would otherwise be unrolled to its element by
+    # the pipeline, and callers would see a string instead of a list.
+    if ($node -is [System.Array]) { return ,$node }
+    return $node
+}
+
+function Set-BofJsonPath {
+    <#
+      Dotted-path write, creating every missing level as a JSON object.
+    #>
+    param(
+        $InputObject,
+        [Parameter(Mandatory)][string]$Path,
+        $Value
+    )
+
+    $parts = @($Path.Split('.'))
+    $node = $InputObject
+    for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+        $child = Get-BofProp -InputObject $node -Name $parts[$i]
+        if (-not (Test-BofObject $child)) {
+            $child = [pscustomobject]@{}
+            $null = Set-BofProp -InputObject $node -Name $parts[$i] -Value $child
+        }
+        $node = $child
+    }
+    $null = Set-BofProp -InputObject $node -Name $parts[$parts.Count - 1] -Value $Value
+    return $InputObject
+}
+
+function Get-BofMachineFingerprint {
+    <#
+      Identity of "the PC + Windows account this profile is being opened on".
+      The tracked-pref MAC key is derived from the machine id on Windows
+      (services/preferences/tracked/device_id_win.cc), so a different PC or a
+      different Windows user is exactly the case that makes Brave think the
+      whole profile was edited by a stranger.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $parts = @(
+        [System.Environment]::MachineName,
+        [string]$env:USERDOMAIN,
+        [string]$env:USERNAME
+    )
+    $stamp = ($parts -join '|').ToLowerInvariant()
+
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($stamp)) |
+             ForEach-Object { $_.ToString('x2') }) -join ''
+
+    return [pscustomobject]@{
+        Stamp  = $stamp
+        Hash   = $hash.Substring(0, 16)
+        Record = $p.MachineRecord
+    }
+}
+
+function Test-BofMachineChanged {
+    <#
+      $true  -> this profile is being opened on another PC / Windows account
+      $false -> same PC + account as the last launch
+      $null  -> never recorded here (first run in this folder)
+    #>
+    param([string]$RootDir)
+
+    $fp = Get-BofMachineFingerprint -RootDir $RootDir
+    if (-not (Test-Path -LiteralPath $fp.Record)) { return $null }
+    $old = Get-Content -LiteralPath $fp.Record -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $old) { return $null }
+    return ($old.Trim() -ne $fp.Hash)
+}
+
+function Set-BofMachineRecord {
+    param([string]$RootDir)
+    $fp = Get-BofMachineFingerprint -RootDir $RootDir
+    $dir = Split-Path -Parent $fp.Record
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($fp.Record, $fp.Hash, $utf8)
+}
+
+function Remove-BofSecurePreferences {
+    <#
+      Drops the tracked-pref MAC baseline. Chromium then treats the profile as
+      "first run": it stamps fresh MACs from the values it finds instead of
+      resetting them, so nothing is reported as changed from outside.
+      A backup is kept next to the file. Browser must be closed.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    if (-not (Test-Path -LiteralPath $p.SecurePreferences)) { return $false }
+
+    $backup = "$($p.SecurePreferences).bof-backup"
+    Copy-Item -LiteralPath $p.SecurePreferences -Destination $backup -Force
+    Remove-Item -LiteralPath $p.SecurePreferences -Force
+    return $true
+}
+
+function Get-BofTrackedPrefState {
+    <#
+      Everything the diagnostics action needs: does the profile exist, what did
+      Chromium record as reset, and what do the five tracked prefs hold now.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $prefs = Read-BofJson -Path $p.Preferences
+
+    $resetList = @()
+    $resetTime = $null
+    $resetTimeUtc = $null
+
+    if (Test-BofObject $prefs) {
+        $raw = Get-BofJsonPath -InputObject $prefs -Path 'prefs.tracked_preferences_reset' -Default @()
+        foreach ($item in @($raw)) { if ($null -ne $item) { $resetList += [string]$item } }
+
+        $rawTime = Get-BofJsonPath -InputObject $prefs -Path 'prefs.preference_reset_time' -Default $null
+        if ($rawTime) {
+            $resetTime = [string]$rawTime
+            try {
+                # base::Time::ToInternalValue -> microseconds since 1601-01-01
+                $resetTimeUtc = [System.DateTime]::FromFileTimeUtc([int64]([double]$rawTime * 10))
+            } catch { $resetTimeUtc = $null }
+        }
+    }
+
+    $values = [ordered]@{}
+    foreach ($path in @($script:BofTrackedPrefs.Keys)) {
+        $values[$path] = Get-BofJsonPath -InputObject $prefs -Path $path -Default '<absent>'
+    }
+
+    return [pscustomobject]@{
+        Preferences            = $p.Preferences
+        PreferencesExists      = (Test-Path -LiteralPath $p.Preferences)
+        SecurePreferences      = $p.SecurePreferences
+        SecurePreferencesExists= (Test-Path -LiteralPath $p.SecurePreferences)
+        ResetList              = $resetList
+        ResetTime              = $resetTime
+        ResetTimeUtc           = $resetTimeUtc
+        Values                 = $values
+    }
+}
+
+function Test-BofDpapiBlob {
+    <#
+      Can THIS Windows account on THIS machine still decrypt the blob? That is
+      the whole question behind "cookie/session loss after moving the folder":
+      Local State stores os_crypt.encrypted_key as "DPAPI" + ProtectedData blob
+      tied to the current user + machine. Undecryptable == every cookie is
+      dropped by Chromium on the next start and every session is logged out.
+    #>
+    param([byte[]]$Blob)
+
+    if (-not (Get-Command -Name Unprotect -ErrorAction SilentlyContinue)) {
+        # Windows-only assembly; fall through to a capability probe instead.
+        $null = $null
+    }
+    try {
+        Add-Type -AssemblyName System.Security -ErrorAction Stop
+    } catch {
+        return 'skipped (no System.Security)'
+    }
+    if ($null -eq $Blob -or $Blob.Length -eq 0) { return 'empty' }
+    try {
+        $null = [System.Security.Cryptography.ProtectedData]::Unprotect(
+            $Blob, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+        return 'decryptable'
+    } catch {
+        return 'NOT decryptable'
+    }
+}
+
+function Get-BofCookieCryptoState {
+    <#
+      Reads Local State -> os_crypt.{encrypted_key,app_bound_encrypted_key} and
+      probes the cookie DB. Used by -Action resetdiag.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $state = Read-BofJson -Path $p.LocalState
+    $osCrypt = Get-BofJsonPath -InputObject $state -Path 'os_crypt' -Default $null
+
+    $encKey = Get-BofProp -InputObject $osCrypt -Name 'encrypted_key'
+    $appKey = Get-BofProp -InputObject $osCrypt -Name 'app_bound_encrypted_key'
+
+    $cookieDb = Join-Path (Join-Path $p.ProfileDir 'Network') 'Cookies'
+
+    $keyState = 'none'
+    if ($encKey) {
+        try {
+            $bytes = [System.Convert]::FromBase64String([string]$encKey)
+            if ($bytes.Length -gt 5 -and
+                [System.Text.Encoding]::ASCII.GetString($bytes, 0, 5) -eq 'DPAPI') {
+                $payload = New-Object byte[] ($bytes.Length - 5)
+                [System.Array]::Copy($bytes, 5, $payload, 0, $payload.Length)
+                $keyState = Test-BofDpapiBlob -Blob $payload
+            } else {
+                $keyState = 'unrecognised format'
+            }
+        } catch {
+            $keyState = 'invalid base64'
+        }
+    }
+
+    $bytesOnDisk = 0
+    $lastWrite = $null
+    if (Test-Path -LiteralPath $cookieDb) {
+        $fi = Get-Item -LiteralPath $cookieDb
+        $bytesOnDisk = $fi.Length
+        $lastWrite = $fi.LastWriteTime
+    }
+
+    return [pscustomobject]@{
+        LocalState     = $p.LocalState
+        HasOsCrypt     = (Test-BofObject $osCrypt)
+        EncryptedKey   = [bool]$encKey
+        AppBoundKey    = [bool]$appKey
+        KeyState       = $keyState
+        CookieDb       = $cookieDb
+        CookieDbExists = (Test-Path -LiteralPath $cookieDb)
+        CookieDbBytes  = $bytesOnDisk
+        CookieDbTime   = $lastWrite
+    }
+}
+
+function Invoke-BofTamperTrackedPrefs {
+    <#
+      Lab action: reproduce the "Brave reset these settings" popup on demand.
+
+      It edits the tracked prefs of a closed profile exactly the way a foreign
+      program would, so Chromium's MAC check fails on the next start, resets
+      them and lists them in the dialog. Original Preferences is kept as
+      Preferences.bof-tamper-backup; -Restore puts it back.
+    #>
+    param(
+        [string]$RootDir,
+        [switch]$Restore
+    )
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $backup = "$($p.Preferences).bof-tamper-backup"
+
+    if ($Restore) {
+        if (-not (Test-Path -LiteralPath $backup)) {
+            throw ('Nothing to restore: {0} does not exist.' -f $backup)
+        }
+        if (Test-BofRunning) { Stop-BofBrowser | Out-Null }
+        Copy-Item -LiteralPath $backup -Destination $p.Preferences -Force
+        return 'restored'
+    }
+
+    if (-not (Test-Path -LiteralPath $p.Preferences)) {
+        throw ('No profile yet: {0} is missing. Run Launcher.bat once first.' -f $p.Preferences)
+    }
+    if (Test-BofRunning) { Stop-BofBrowser | Out-Null }
+
+    Copy-Item -LiteralPath $p.Preferences -Destination $backup -Force
+
+    $prefs = Read-BofJson -Path $p.Preferences
+    if (-not (Test-BofObject $prefs)) { throw 'Preferences is not a JSON object.' }
+
+    $touched = @()
+
+    # 1) home button: flip it
+    $current = Get-BofJsonPath -InputObject $prefs -Path 'browser.show_home_button' -Default $false
+    $null = Set-BofJsonPath -InputObject $prefs -Path 'browser.show_home_button' -Value (-not [bool]$current)
+    $touched += 'browser.show_home_button'
+
+    # 2) homepage: point it somewhere else
+    $null = Set-BofJsonPath -InputObject $prefs -Path 'homepage' -Value 'https://bof-tamper.invalid/'
+    $touched += 'homepage'
+
+    # 3) pinned tabs: append one entry when the key really is a list
+    $pinned = Get-BofJsonPath -InputObject $prefs -Path 'pinned_tabs' -Default $null
+    if ($pinned -is [System.Array]) {
+        $list = @($pinned) + @('https://bof-tamper.invalid/pinned')
+        $null = Set-BofJsonPath -InputObject $prefs -Path 'pinned_tabs' -Value ([object[]]$list)
+        $touched += 'pinned_tabs'
+    }
+
+    Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+    return ($touched -join ', ')
 }
 
 # ---------------------------------------------------------------------------
