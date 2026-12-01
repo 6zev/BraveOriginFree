@@ -922,10 +922,12 @@ function Test-BofDpapiBlob {
     #>
     param([byte[]]$Blob)
 
-    if (-not (Get-Command -Name Unprotect -ErrorAction SilentlyContinue)) {
-        # Windows-only assembly; fall through to a capability probe instead.
-        $null = $null
-    }
+    # DPAPI only exists on Windows. Saying "NOT decryptable" on Linux/macOS
+    # would be a lie that looks like a real finding, so say what it is.
+    $onWindows = $true
+    if (Test-Path Variable:\IsWindows) { $onWindows = [bool]$IsWindows }
+    if (-not $onWindows) { return 'skipped (not Windows)' }
+
     try {
         Add-Type -AssemblyName System.Security -ErrorAction Stop
     } catch {
