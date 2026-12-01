@@ -56,9 +56,11 @@ the per-machine vault and the diagnostics.
 
 ### Launching
 
-Double-click **`Brave Origin Free.lnk`** at the package root - it starts `Launcher.bat` with a
-minimised window, so there is no console flash and you never have to enter `bin\`. The shortcut is
-created automatically on the first start (and by `tools\install.bat`). `Launcher.bat` itself is
+Double-click **`Launcher.bat`** once: it creates **`Brave Origin Free.lnk`** next to itself (the
+target is a relative-resolved `Launcher.bat` with a minimised window, so no console flash and you
+never enter `bin\`). From then on use the shortcut. It is created per machine on purpose - a
+`.lnk` stores an absolute path, so one baked in the ZIP would point at the build machine. that is
+also why the release pipeline refuses to ship a `.lnk` at all. `Launcher.bat` itself is
 the only `.bat` at the root; maintenance entry points are tucked into `tools\`:
 
 ```
@@ -379,7 +381,7 @@ Why the profile is configured from `bin\chrome++.ini` instead of patching the co
 
 ```
 BraveOriginFree/
-├── Brave Origin Free.lnk   # double-click this (created on first start)
+├── Brave Origin Free.lnk   # double-click this (created by the first Launcher.bat start)
 ├── Launcher.bat        # the ONLY entry point at the root (status / seed / help)
 ├── bin\                # browser folder: brave.exe + version.dll + chrome++.ini
 ├── data\               # profile (Local State, Default\, cache\) - created on first run

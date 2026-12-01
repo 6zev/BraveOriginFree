@@ -134,12 +134,16 @@ jobs:
           # for the profile Brave is about to create.
           & pwsh -NoProfile -File (Join-Path $relDir 'src\bof.ps1') -Action seed
           if ($LASTEXITCODE -ne 0) { throw 'seeding the staged package failed' }
-          # ... but never ship the fingerprint files: they describe the runner,
-          # not the machine the user will open the package on.
+          # ... but never ship machine-specific leftovers: the fingerprint files
+          # describe the runner, and a .lnk stores an absolute path - the one
+          # created here would point at D:\a\... on the user's disk. The
+          # shortcut is (re)created with the real path on the first start.
           foreach ($leftover in @('.bof-path','.bof-machine','.bof-vault')) {
             $p2 = Join-Path (Join-Path $relDir 'data') $leftover
             if (Test-Path $p2) { Remove-Item -LiteralPath $p2 -Recurse -Force -ErrorAction SilentlyContinue }
           }
+          Get-ChildItem -LiteralPath $relDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
           # Chrome++ inside the package: a bare double-click of bin\brave.exe then
           # reads data\ (data_dir from the ini) and gets the full switch set from
@@ -152,6 +156,11 @@ jobs:
             Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Bush2021/chrome_plus/main/LICENSE' `
               -OutFile (Join-Path $relDir 'bin\chrome++-LICENSE.txt') -UseBasicParsing -TimeoutSec 30
           } catch { Write-Host 'warning: could not fetch the Chrome++ licence' }
+
+          # A shipped .lnk would carry the runner's absolute path.
+          if (@(Get-ChildItem -LiteralPath $relDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+            throw 'package contains a .lnk shortcut (absolute path from the build machine)'
+          }
 
           # Sanity check: every script must resolve its own paths. A missing
           # src\common.ps1 in the package is the #1 portable-install breakage.
