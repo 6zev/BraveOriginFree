@@ -243,17 +243,25 @@ try {
     $healedSettings = Get-BofJsonPath -InputObject $healed -Path 'extensions.settings'
     Check (@($healedSettings.PSObject.Properties).Count -eq 2) 'both extensions registered again' ('got ' + @($healedSettings.PSObject.Properties).Count)
 
-    # folders gone -> nothing may be re-registered
+    # folders deleted together with the entries: the vault has the files, so
+    # they come back (that is the IDM case)
     Remove-Item -LiteralPath $extRoot -Recurse -Force
     [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{}}}',
         (New-Object System.Text.UTF8Encoding($false)))
-    Check ((Repair-BofExtensionRegistry -RootDir $root) -eq 'ok') 'no folders -> refuses to fake extensions' 'healed anyway'
+    $r3 = Repair-BofExtensionRegistry -RootDir $root
+    Check ($r3 -eq 'healed+files' -or $r3 -eq 'healed') 'deleted folders are restored from the vault' ('got ' + $r3)
+    Check (Test-Path -LiteralPath (Join-Path $extRoot 'aaa')) 'extension folder is back on disk' 'still missing'
+
+    # no vault files for this profile -> refuse to invent entries
+    $emptyRoot = New-Fixture -PreferencesJson '{"extensions":{"settings":{}}}'
+    Check ((Repair-BofExtensionRegistry -RootDir $emptyRoot) -eq 'no-snapshot') 'no snapshot -> no-snapshot' 'acted without a snapshot'
 
     # ---- 9. extension state reporting ------------------------------------
     New-Item -ItemType Directory -Path (Join-Path $extRoot 'ccc') -Force | Out-Null
     $state = Get-BofExtensionState -RootDir $root
-    Check ($state.OnDiskCount -eq 1) 'extension state counts folders on disk' ('got ' + $state.OnDiskCount)
-    Check ($state.RegisteredCount -eq 0) 'extension state counts registrations' ('got ' + $state.RegisteredCount)
+    # aaa + bbb were healed above, ccc added by hand
+    Check ($state.OnDiskCount -eq 3) 'extension state counts folders on disk' ('got ' + $state.OnDiskCount)
+    Check ($state.RegisteredCount -eq 2) 'extension state counts registrations' ('got ' + $state.RegisteredCount)
 
     # ---- 10. Chrome++ owns the portable layer ---------------------------
     $rootFlags = New-Fixture -PreferencesJson '{}'
@@ -289,6 +297,40 @@ try {
     $iniWithFlags = New-BofChromePlusIni -RootDir $rootFlags -CommandLine $iniForm
     $iniFlags = (Get-Content -LiteralPath $iniWithFlags -Raw) -match ('command_line=' + [regex]::Escape($iniForm))
     Check ($iniFlags) 'ini carries the whole switch set on command_line' 'command_line empty or truncated'
+
+    # ---- 8b. files, not just the registry entry -------------------------
+    # IDM-style external modules lose the folder too; restoring only the pref
+    # leaves a dead entry Brave drops again.
+    $idmId = 'idmmod'
+    $idmDir = Join-Path $extRoot $idmId
+    New-Item -ItemType Directory -Path $idmDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $idmDir 'manifest.json'), '{"name":"IDM Integration"}')
+    $withIdm = '{"extensions":{"settings":{"idmmod":{"location":1,"state":1}}}}'
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), $withIdm,
+        (New-Object System.Text.UTF8Encoding($false)))
+    $null = Save-BofExtensionSnapshot -RootDir $root
+    Check (Test-Path -LiteralPath (Join-Path (Join-Path (Get-BofExtensionSnapshotDir -RootDir $root) 'files') $idmId)) 'extension files snapshotted' 'no files in vault'
+
+    # Brave wipes folder + entry, like it does for an external module on a PC
+    # where the installer never ran
+    Remove-Item -LiteralPath $idmDir -Recurse -Force
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{}}}',
+        (New-Object System.Text.UTF8Encoding($false)))
+    $rIdm = Repair-BofExtensionRegistry -RootDir $root
+    Check ($rIdm -eq 'healed+files' -or $rIdm -eq 'healed') 'repair reports the extension restored' ('got ' + $rIdm)
+    Check (Test-Path -LiteralPath (Join-Path $idmDir 'manifest.json')) 'extension folder is back' 'folder missing'
+    $restoredPrefs = Read-BofJson -Path (Join-Path $prof 'Preferences')
+    Check ($null -ne (Get-BofProp -InputObject (Get-BofJsonPath -InputObject $restoredPrefs -Path 'extensions.settings') -Name $idmId)) 'extension entry is back' 'entry missing'
+
+    # too big -> never snapshotted
+    $bigDir = Join-Path $extRoot 'bigext'
+    New-Item -ItemType Directory -Path $bigDir -Force | Out-Null
+    $bigFile = Join-Path $bigDir 'blob.bin'
+    $fs = [System.IO.File]::Create($bigFile)
+    try { $fs.SetLength(51MB) } finally { $fs.Dispose() }
+    $copiedBig = Copy-BofExtensionFiles -RootDir $root -Ids @('bigext')
+    Check ($copiedBig -eq 0) 'oversized extension is skipped' ('copied ' + $copiedBig)
+    Remove-Item -LiteralPath $bigDir -Recurse -Force
 
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

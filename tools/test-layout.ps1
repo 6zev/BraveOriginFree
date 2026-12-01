@@ -120,7 +120,7 @@ $defaultActions = @([regex]::Matches($defaultBlock, '-Action (\w+)') | ForEach-O
 Check (@($defaultActions).Count -eq 1 -and $defaultActions[0] -eq 'launch') 'no other action runs on the default path' ('found: ' + ($defaultActions -join ', '))
 Check ($defaultBlock -match '--help"\s+goto :help') 'dispatch keeps --help -> :help' 'help dispatch mangled'
 
-# ---- 7. the shortcut name the seed/install step creates --------------------
+# ---- 7. config sanity ---------------------------------------------------
 $defaults = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $root 'config') 'defaults.json') |
             ConvertFrom-Json
 Check ($null -ne $defaults) 'config\defaults.json parses' 'invalid JSON'

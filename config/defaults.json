@@ -24,6 +24,8 @@
   "RebaselineOnMachineChange": false,
   "KeepCookieKeyPerMachine": true,
   "KeepExtensionBackup": true,
+  "KeepExtensionFiles": true,
+  "MaxExtensionMb": 50,
   "KeepCookieDbPerMachine": true,
   "UseChromePlus": true,
   "DisableEncryptionWin": false,

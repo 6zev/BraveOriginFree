@@ -92,7 +92,6 @@ function Get-BofPath {
         OriginExe  = (Join-Path $bin 'brave.exe')
         Launcher   = (Join-Path $root 'Brave.bat')
         ToolsDir   = (Join-Path $root 'tools')
-        Shortcut   = (Join-Path $root ($script:BofDisplayName + '.lnk'))
         VersionFile= (Join-Path $root 'version.txt')
     }
 }
@@ -336,6 +335,11 @@ function Get-BofDefaults {
         # Snapshot the extension registry per machine and re-register entries
         # whose Extensions\<id> directory still exists when Brave wipes them.
         KeepExtensionBackup           = $true
+        # Also copy the extension FILES per machine. Registry-only healing is
+        # useless for externally-installed modules (IDM integration and friends)
+        # because Brave deletes the folder as well as the pref entry.
+        KeepExtensionFiles            = $true
+        MaxExtensionMb                = 50
         # Snapshot Network\Cookies per machine too. Restoring the key alone
         # cannot bring sessions back because Brave rewrites the DB on the other
         # PC (with its own key); the file itself has to come back.
@@ -769,8 +773,6 @@ function Set-BofProfileSeed {
     Set-BofPathRecord -RootDir $p.RootDir
     Set-BofMachineRecord -RootDir $p.RootDir
 
-    # So opening the package does not require walking into bin\.
-    $null = New-BofShortcut -RootDir $p.RootDir
 
     # Per-machine cookie key: restore before Brave starts, remember first-seen
     # key after. Without this a round trip A -> B -> A comes back with B's key
@@ -1234,49 +1236,6 @@ function Restore-BofCryptKeyForMachine {
     return 'restored'
 }
 
-function New-BofShortcut {
-    <#
-      Creates the "Brave Origin Free" shortcut next to Brave.bat (and, with
-      -Desktop, on the desktop). The target is Brave.bat with a minimised
-      window, so the guard still runs but the user never sees a console and
-      never has to walk into bin\.
-    #>
-    param(
-        [string]$RootDir,
-        [switch]$Desktop,
-        [switch]$Force
-    )
-
-    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    $created = @()
-
-    $locations = @($p.Shortcut)
-    if ($Desktop) {
-        $desktop = [Environment]::GetFolderPath('Desktop')
-        if (-not $desktop) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
-        $locations += (Join-Path $desktop ($script:BofDisplayName + '.lnk'))
-    }
-
-    foreach ($lnk in $locations) {
-        if ((Test-Path -LiteralPath $lnk) -and -not $Force) { continue }
-        try {
-            $ws = New-Object -ComObject WScript.Shell
-            $sc = $ws.CreateShortcut($lnk)
-            $sc.TargetPath       = $p.Launcher
-            $sc.Arguments        = ''
-            $sc.WorkingDirectory = $p.RootDir
-            $sc.IconLocation     = ('{0},0' -f $p.OriginExe)
-            $sc.Description      = $script:BofDisplayName
-            $sc.WindowStyle      = 7      # minimised: the console never flashes
-            $sc.Save()
-            $created += $lnk
-        } catch {
-            # No COM (Linux, CI without desktop): silent, the launcher still works.
-        }
-    }
-    return $created
-}
-
 function Test-BofPortableByLoader {
     <#
       $true when Chrome++ is installed and configured, i.e. when chrome++.ini
@@ -1549,6 +1508,81 @@ function Get-BofExtensionState {
     }
 }
 
+function Get-BofExtensionSnapshotDir {
+    param([string]$RootDir)
+    return (Join-Path (Get-BofVaultDir -RootDir $RootDir) 'extensions')
+}
+
+function Copy-BofExtensionFiles {
+    <#
+      Copies Extensions\<id> into the vault (never overwrites an existing copy,
+      never copies an extension bigger than MaxExtensionMb). Returns how many
+      directories were stored.
+    #>
+    param(
+        [string]$RootDir,
+        [string[]]$Ids
+    )
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.KeepExtensionFiles) { return 0 }
+
+    $srcRoot = Join-Path $p.ProfileDir 'Extensions'
+    $dstRoot = Join-Path (Get-BofExtensionSnapshotDir -RootDir $p.RootDir) 'files'
+    $copied = 0
+
+    foreach ($id in @($Ids)) {
+        if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        $src = Join-Path $srcRoot $id
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        $dst = Join-Path $dstRoot $id
+        if (Test-Path -LiteralPath $dst) { continue }
+
+        $bytes = 0
+        $files = @(Get-ChildItem -LiteralPath $src -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($f in $files) { $bytes += $f.Length }
+        if ([int]$d.MaxExtensionMb -gt 0 -and $bytes -gt ([int]$d.MaxExtensionMb * 1MB)) { continue }
+
+        $parent = Split-Path -Parent $dst
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        try {
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+            $copied++
+        } catch { }
+    }
+    return $copied
+}
+
+function Restore-BofExtensionFiles {
+    <#
+      Puts Extensions\<id> back from the vault when Brave deleted it. Returns
+      the ids that had to be restored.
+    #>
+    param(
+        [string]$RootDir,
+        [string[]]$Ids
+    )
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $srcRoot = Join-Path (Get-BofExtensionSnapshotDir -RootDir $p.RootDir) 'files'
+    $dstRoot = Join-Path $p.ProfileDir 'Extensions'
+    $restored = @()
+
+    foreach ($id in @($Ids)) {
+        $src = Join-Path $srcRoot $id
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        $dst = Join-Path $dstRoot $id
+        if (Test-Path -LiteralPath $dst) { continue }
+        if (-not (Test-Path -LiteralPath $dstRoot)) { New-Item -ItemType Directory -Path $dstRoot -Force | Out-Null }
+        try {
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+            $restored += $id
+        } catch { }
+    }
+    return ,$restored
+}
+
 function Save-BofExtensionSnapshot {
     <#
       Per-machine copy of Preferences -> extensions.settings. Nothing is
@@ -1568,20 +1602,40 @@ function Save-BofExtensionSnapshot {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $file = Join-Path $dir 'extensions.json'
 
-    # Never shrink the safety net: once Brave dropped half the registry, the
-    # snapshot on that machine is the only way back.
+    # Files first and unconditionally: Copy-BofExtensionFiles is add-only (it
+    # skips what is already stored), so an unchanged pref count must not stop
+    # them. IDM-style external modules lose the folder as well as the entry.
+    $null = Copy-BofExtensionFiles -RootDir $p.RootDir -Ids @($settings.PSObject.Properties.Name)
+
+    # Merge, never shrink: once Brave dropped half the registry, the snapshot on
+    # that machine is the only way back - but a newly installed extension (IDM
+    # module, ...) must still be added on top of what is already stored.
+    $merged = [pscustomobject]@{}
+    $storedCount = 0
     if (Test-Path -LiteralPath $file) {
         $old = Read-BofJson -Path $file
-        $oldCount = 0
-        if (Test-BofObject $old) { $oldCount = [int](Get-BofProp -InputObject $old -Name 'count' -Default 0) }
-        if ($oldCount -ge $count) { return $file }
+        $oldSettings = Get-BofProp -InputObject $old -Name 'settings'
+        if (Test-BofObject $oldSettings) {
+            foreach ($prop in @($oldSettings.PSObject.Properties)) {
+                $null = Set-BofProp -InputObject $merged -Name $prop.Name -Value $prop.Value
+            }
+            $storedCount = @($oldSettings.PSObject.Properties).Count
+        }
+    }
+    $added = 0
+    foreach ($prop in @($settings.PSObject.Properties)) {
+        if (Test-BofObject (Get-BofProp -InputObject $merged -Name $prop.Name)) { continue }
+        $null = Set-BofProp -InputObject $merged -Name $prop.Name -Value $prop.Value
+        $added++
     }
 
-    Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
-        count    = $count
-        settings = $settings
-        saved_at = (Get-Date).ToString('o')
-    }) -Depth 60
+    if (-not (Test-Path -LiteralPath $file) -or $added -gt 0) {
+        Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
+            count    = ($storedCount + $added)
+            settings = $merged
+            saved_at = (Get-Date).ToString('o')
+        }) -Depth 60
+    }
     return $file
 }
 
@@ -1619,21 +1673,34 @@ function Repair-BofExtensionRegistry {
         $null = Set-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Value $current
     }
 
+    $missingIds = @()
     foreach ($prop in @($snapSettings.PSObject.Properties)) {
         $id = [string]$prop.Name
         if (Test-BofObject (Get-BofProp -InputObject $current -Name $id)) { continue }
+        $missingIds += $id
+    }
+    if (@($missingIds).Count -eq 0) { return 'ok' }
+
+    # Files first: an externally installed module (IDM integration, ...) has its
+    # directory deleted as well, so re-adding the pref alone would leave a dead
+    # entry that Brave drops again.
+    $filesRestored = Restore-BofExtensionFiles -RootDir $p.RootDir -Ids $missingIds
+
+    foreach ($id in $missingIds) {
         if (-not (Test-Path -LiteralPath (Join-Path $extRoot $id))) { continue }
-        $null = Set-BofProp -InputObject $current -Name $id -Value $prop.Value
+        $entry = Get-BofProp -InputObject $snapSettings -Name $id
+        $null = Set-BofProp -InputObject $current -Name $id -Value $entry
         $restored++
     }
 
-    if ($restored -eq 0) { return 'ok' }
+    if ($restored -eq 0) { return 'nothing-on-disk' }
 
     $backup = "$($p.Preferences).bof-ext-backup"
     if (-not (Test-Path -LiteralPath $backup)) {
         Copy-Item -LiteralPath $p.Preferences -Destination $backup -Force
     }
     Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+    if (@($filesRestored).Count -gt 0) { return 'healed+files' }
     return 'healed'
 }
 

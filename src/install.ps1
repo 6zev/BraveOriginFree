@@ -61,11 +61,7 @@ function Add-BofDesktopShortcut {
 
     $p = Get-BofPath -RootDir $RootDir
 
-    # One factory for both shortcuts: next to Brave.bat (so the package
-    # root has something to double-click) and on the desktop.
-    $made = @(New-BofShortcut -RootDir $p.RootDir -Desktop -Force)
-    if (@($made).Count -gt 0) { return $made[0] }
-    Write-Warn3 'Shortcut skipped (no WScript.Shell available).'
+    # Brave.bat at the root is the shortcut: no .lnk is created any more.
     return $null
 }
 
@@ -196,8 +192,8 @@ Write-Ok ("Activation: {0}" -f (Get-BofActivationStatus))
 # --- Desktop shortcut -------------------------------------------------------
 
 if (-not $NoShortcut) {
-    $lnk = Add-BofDesktopShortcut -RootDir $P.RootDir
-    if ($lnk) { Write-Ok ("Shortcut: {0}" -f $lnk) }
+    # Nothing to create: Brave.bat at the package root is the shortcut.
+    Write-Step ("Shortcut: {0} (Brave.bat itself)" -f (Join-Path $P.RootDir 'Brave.bat'))
 }
 
 # --- Done -------------------------------------------------------------------

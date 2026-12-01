@@ -27,6 +27,9 @@
               instead of resetting DSE / homepage / pinned tabs / extensions
   chromeplus  report / install the Chrome++ loader (version.dll + ini).
               Loader only: it does not change cookies or the pref MACs.
+  fixext      put back extensions Brave dropped (files + registry entry) from
+              this machine's vault - for externally installed modules such as
+              the IDM integration, which lose their folder as well as the pref
   packageloader
               build-time: install the loader and write chrome++.ini carrying
               the full switch set, so a BARE bin\brave.exe starts activated
@@ -37,7 +40,8 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
-                 'resetdiag','tamper','untamper','rebaseline','chromeplus','packageloader','help')]
+                 'resetdiag','tamper','untamper','rebaseline','chromeplus','packageloader',
+                 'fixext','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -81,6 +85,7 @@ function Show-BofHelp {
     Write-Host '  Brave.bat --tamper       force that dialog (test the guard)'
     Write-Host '  Brave.bat --untamper     restore Preferences after --tamper'
     Write-Host '  Brave.bat --chromeplus   install Chrome++ (no console flash)'
+    Write-Host '  Brave.bat --fixext       reinstall dropped extensions from the vault'
     Write-Host '  Brave.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
 }
@@ -253,6 +258,15 @@ function Show-BofResetDiag {
     Write-Host ("   this PC can use it {0}" -f $ck.KeyState) -ForegroundColor Gray
     Write-Host ("   extension snapshot {0}" -f $(if (Test-Path -LiteralPath $vaultExtFile) { 'present' } else { 'not saved yet' })) -ForegroundColor Gray
 
+    $snapExt = Join-Path (Get-BofExtensionSnapshotDir -RootDir $P.RootDir) 'files'
+    $snapIds = @()
+    if (Test-Path -LiteralPath $snapExt) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $snapExt -Directory -ErrorAction SilentlyContinue)) {
+            $snapIds += $dir.Name
+        }
+    }
+    Write-Host ("   extension files    {0} folder(s) in the vault" -f @($snapIds).Count) -ForegroundColor Gray
+
     $ex = Get-BofExtensionState -RootDir $P.RootDir
     Write-Host ("   extensions on disk {0}  registered {1}" -f $ex.OnDiskCount, $ex.RegisteredCount) -ForegroundColor $(if ($ex.OnDiskCount -gt $ex.RegisteredCount) { 'Yellow' } else { 'Gray' })
     if (@($ex.RegisteredMissing).Count -gt 0) {
@@ -274,6 +288,11 @@ function Show-BofResetDiag {
     if ($ex.OnDiskCount -gt $ex.RegisteredCount) {
         Write-Host ('   {0} extension folder(s) on disk are not registered - Brave will drop them.' -f ($ex.OnDiskCount - $ex.RegisteredCount)) -ForegroundColor Yellow
         Write-Host '   The next launch re-registers them from this PC''s snapshot (KeepExtensionBackup).' -ForegroundColor Yellow
+    }
+    $recoverable = @($snapIds | Where-Object { $ex.OnDisk -notcontains $_ })
+    if (@($recoverable).Count -gt 0) {
+        Write-Host ('   in the vault but not on disk: {0}' -f (@($recoverable) -join ', ')) -ForegroundColor Yellow
+        Write-Host '   Brave.bat --fixext brings them back (files + registry entry).' -ForegroundColor Yellow
     }
     if (@($st.ResetList).Count -gt 0) {
         Write-Host '   A dialog will show until the recorded reset is 5 days old or one of the' -ForegroundColor Gray
@@ -357,6 +376,38 @@ function Invoke-BofPackageLoader {
     return 0
 }
 
+function Invoke-BofFixExtensions {
+    Show-BofBanner 'Extensions - restore from the vault'
+    if (Test-BofRunning) {
+        Write-Host '[~] Closing Brave first (extension files are locked while it runs)...' -ForegroundColor Yellow
+        if (-not (Stop-BofBrowser)) {
+            Write-Host '[x] Brave is still running - close it and retry.' -ForegroundColor Red
+            return 1
+        }
+    }
+
+    $before = Get-BofExtensionState -RootDir $P.RootDir
+    $result = Repair-BofExtensionRegistry -RootDir $P.RootDir
+    $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
+    $after = Get-BofExtensionState -RootDir $P.RootDir
+
+    Write-Host ("   on disk  {0} -> {1}" -f $before.OnDiskCount, $after.OnDiskCount) -ForegroundColor Gray
+    Write-Host ("   registry {0} -> {1}" -f $before.RegisteredCount, $after.RegisteredCount) -ForegroundColor Gray
+    switch ($result) {
+        'healed+files'     { Write-Host '[O] Restored the extension folders and their registry entries.' -ForegroundColor Green }
+        'healed'           { Write-Host '[O] Restored the registry entries (folders were still on disk).' -ForegroundColor Green }
+        'nothing-on-disk'  { Write-Host '[!] The vault has entries but no files for them - reinstall that extension once.' -ForegroundColor Yellow }
+        'no-snapshot'      { Write-Host '[~] Nothing snapshotted yet for this PC. Start Brave once so the vault fills.' -ForegroundColor Yellow }
+        default            { Write-Host '[~] Nothing to repair - disk and registry agree.' -ForegroundColor Gray }
+    }
+    Write-Host ''
+    Write-Host '    Some modules (IDM integration, ...) are installed by their own' -ForegroundColor Gray
+    Write-Host '    installer per PC. If the folder is gone for good, run that installer' -ForegroundColor Gray
+    Write-Host '    once on this machine; the vault then keeps it for the next move.' -ForegroundColor Gray
+    Write-Host ''
+    return 0
+}
+
 function Invoke-BofRebaseline {
     Show-BofBanner 'Dropping the pref-MAC baseline'
     if (Test-BofRunning) {
@@ -385,6 +436,7 @@ switch ($Action) {
     'rebaseline'{ exit (Invoke-BofRebaseline) }
     'chromeplus'{ exit (Invoke-BofChromePlus -CheckOnly:$CheckOnly) }
     'packageloader'{ exit (Invoke-BofPackageLoader -SkipDownload:$CheckOnly) }
+    'fixext'    { exit (Invoke-BofFixExtensions) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

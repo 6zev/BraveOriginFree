@@ -135,9 +135,8 @@ jobs:
           & pwsh -NoProfile -File (Join-Path $relDir 'src\bof.ps1') -Action seed
           if ($LASTEXITCODE -ne 0) { throw 'seeding the staged package failed' }
           # ... but never ship machine-specific leftovers: the fingerprint files
-          # describe the runner, and a .lnk stores an absolute path - the one
-          # created here would point at D:\a\... on the user's disk. The
-          # shortcut is (re)created with the real path on the first start.
+          # describe the runner. No .lnk is created any more (Brave.bat is the
+          # shortcut), this guard just keeps one from sneaking back in.
           foreach ($leftover in @('.bof-path','.bof-machine','.bof-vault')) {
             $p2 = Join-Path (Join-Path $relDir 'data') $leftover
             if (Test-Path $p2) { Remove-Item -LiteralPath $p2 -Recurse -Force -ErrorAction SilentlyContinue }

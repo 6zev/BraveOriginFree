@@ -59,11 +59,10 @@ the per-machine vault and the diagnostics.
 
 ### Launching
 
-Double-click **`Brave.bat`** once: it creates **`Brave Origin Free.lnk`** next to itself (the
-target is a relative-resolved `Brave.bat` with a minimised window, so no console flash and you
-never enter `bin\`). From then on use the shortcut. It is created per machine on purpose - a
-`.lnk` stores an absolute path, so one baked in the ZIP would point at the build machine. that is
-also why the release pipeline refuses to ship a `.lnk` at all.
+**`Brave.bat` is the shortcut** - double-click it and Brave opens (silently, no console flash, no
+`.lnk` anywhere). Nothing is created next to it: a shortcut file would carry an absolute path, so
+it would break the moment the folder is moved, which is the whole point of this package. Pin
+`Brave.bat` to the taskbar or the Start menu if you want it one click away.
 
 `Brave.bat` is the only `.bat` at the root. It is the old `Launcher.bat` renamed so the root reads
 like helium-portable's `Helium Browser.bat`; a `Launcher.bat` left behind by an older install keeps
@@ -337,6 +336,35 @@ the per-machine vault above. Think of it as a nicer way to start the same browse
 > Chrome++ targets Google Chrome; it currently works with the Brave Origin build shipped here, but
 > if a start fails, delete `bin\version.dll` and the launcher is back to the plain path.
 
+### An extension keeps disappearing (IDM integration and friends)
+
+Extensions that install **themselves** - IDM's integration module is the usual suspect - are
+dropped in a way that has nothing to do with settings: Brave stores them as
+`data\Default\Extensions\<id>` **and** as an entry in `Preferences` ->
+`extensions.settings`, and when the profile lands on a PC where that installer never ran, Brave
+removes the folder and the entry together. There is no reset popup, because nothing was "changed
+from outside".
+
+The per-machine vault therefore keeps the files too:
+
+```
+data\.bof-vault\<machine>\extensions\files\<id>\...   # the extension itself
+data\.bof-vault\<machine>\extensions.json               # the registry entry
+```
+
+`Brave.bat --fixext` puts both back (it closes Brave first, because extension files are locked
+while it runs):
+
+```
+   on disk  0 -> 1
+   registry 0 -> 1
+[O] Restored the extension folders and their registry entries.
+```
+
+`--resetdiag` reports it as well (`extension files N folder(s) in the vault` plus
+`in the vault but not on disk: <ids>`). Limits: files bigger than `MaxExtensionMb` (50) are not
+stored, and an extension that was never snapshotted on this PC has to be installed once more.
+
 ### Why were the Shields filter lists disappearing?
 
 The default Shields lists (EasyList, Brave Default Adblock Filters, …) are **not shipped inside** the portable zip. Brave downloads them through its component updater ("Ad Block Updater", served from `adblock-data.s3.brave.com`) and caches them in the profile.
@@ -388,7 +416,6 @@ Why the profile is configured from `bin\chrome++.ini` instead of patching the co
 
 ```
 BraveOriginFree/
-├── Brave Origin Free.lnk   # double-click this (created by the first Brave.bat start)
 ├── Brave.bat           # the ONLY entry point at the root (status / seed / help)
 ├── bin\                # browser folder: brave.exe + version.dll + chrome++.ini
 ├── data\               # profile (Local State, Default\, cache\) - created on first run
