@@ -255,6 +255,28 @@ try {
     Check ($state.OnDiskCount -eq 1) 'extension state counts folders on disk' ('got ' + $state.OnDiskCount)
     Check ($state.RegisteredCount -eq 0) 'extension state counts registrations' ('got ' + $state.RegisteredCount)
 
+    # ---- 10. Chrome++ owns the portable layer ---------------------------
+    $rootFlags = New-Fixture -PreferencesJson '{}'
+    $flagsBin = Join-Path $rootFlags 'bin'
+    New-Item -ItemType Directory -Path $flagsBin -Force | Out-Null
+
+    $fallback = Get-BofFlags -RootDir $rootFlags
+    Check ($fallback -match '--user-data-dir') 'no loader -> --user-data-dir fallback' 'fallback missing'
+    Check ($fallback -match '--disk-cache-dir') 'no loader -> cache flag present' 'cache flag missing'
+
+    [System.IO.File]::WriteAllText((Join-Path $flagsBin 'version.dll'), 'x')
+    $null = New-BofChromePlusIni -RootDir $rootFlags
+    Check ((Test-BofPortableByLoader -RootDir $rootFlags)) 'portable-by-loader true once dll+ini exist' 'false'
+
+    $owned = Get-BofFlags -RootDir $rootFlags
+    Check (-not ($owned -match '--user-data-dir')) 'loader active -> data_dir comes from chrome++.ini' 'still passes --user-data-dir'
+    Check (-not ($owned -match '--disk-cache-dir')) 'loader active -> cache_dir comes from chrome++.ini' 'still passes --disk-cache-dir'
+    Check ($owned -match '--disable-machine-id') 'reset-guard switches survive the change' 'missing --disable-machine-id'
+    Check ($owned -match 'ResetTamperedDefaultSearchEngine') 'DSE feature switch survives' 'missing feature'
+
+    # diagnostics can force the fallback form
+    Check ((Get-BofFlags -RootDir $rootFlags -NoLoader) -match '--user-data-dir') '-NoLoader forces the fallback flags' 'ignored'
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

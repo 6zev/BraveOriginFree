@@ -181,6 +181,24 @@ if (-not $needDownload) {
     Write-Ok ("brave.exe v{0} in place." -f $target.Version)
 }
 
+# --- Portable layer: Chrome++ ----------------------------------------------
+
+# chrome++.ini owns data_dir / cache_dir from here on; the launcher only falls
+# back to --user-data-dir when the loader is missing. Same model as
+# helium_browser_portable, minus the vendor-specific folder names.
+if ((Get-BofDefaults).UseChromePlus) {
+    Write-Step 'Installing the Chrome++ portable loader...'
+    try {
+        $tag = Install-BofChromePlus -RootDir $P.RootDir
+        Write-Ok ("Chrome++ {0} installed (bin\version.dll + bin\chrome++.ini)." -f $tag)
+    } catch {
+        Write-Warn3 ("Chrome++ not installed: {0}" -f $_.Exception.Message)
+        Write-Warn3 'The launcher will fall back to --user-data-dir; retry later with Launcher.bat --chromeplus'
+    }
+} else {
+    Write-Step 'UseChromePlus is false - profile flags stay on the command line.'
+}
+
 # --- Activation + reset guard ----------------------------------------------
 
 Write-Step 'Applying activation and reset guard...'

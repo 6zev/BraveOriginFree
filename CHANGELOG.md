@@ -16,7 +16,7 @@ All notable changes to this project will be documented here.
   - `--rebaseline` deletes `Secure Preferences` so Chromium re-stamps the pref MACs from the current values instead of resetting them (backup kept).
 - `--disable-machine-id` is now part of the standard flag set, and `ResetTamperedDefaultSearchEngine` is appended to the single `--disable-features=` line.
 - `data\.bof-machine` records the PC + Windows account; `config\defaults.json` gained `DisableMachineId`, `DisableTamperedDseReset`, `RebaselineOnMachineChange` and `DisableEncryptionWin`.
-- `tools/test-resetdiag.ps1`: 53 fixtures over the new code (missing/empty/realistic `Preferences`, array-preserving reads, tamper→restore byte equality, re-baseline, machine fingerprint, cookie-key probe). CI runs it before packaging.
+- `tools/test-resetdiag.ps1`: 61 fixtures over the new code (missing/empty/realistic `Preferences`, array-preserving reads, tamper→restore byte equality, re-baseline, machine fingerprint, cookie-key probe). CI runs it before packaging.
 
 ### Fixed
 - `ProfileDir` pointed at `data\User Data`, but `--user-data-dir` is `data\` so Chromium keeps the profile in `data\Default`. The reset guard therefore believed the profile was new on every launch and re-seeded `master_preferences` / `First Run` each time.
@@ -38,6 +38,7 @@ All notable changes to this project will be documented here.
 - `_config.yml` had a broken `description` line (`Windows ??? Free`).
 
 ### Changed
+- **The portable layer moved into Chrome++ (`bin\chrome++.ini`), helium-portable style.** `data_dir` / `cache_dir` are no longer passed on the command line when the loader is installed; `Get-BofFlags` now emits `--user-data-dir` / `--disk-cache-dir` only as a fallback, so a missing/failed loader can never leave the browser on the system profile. `install.bat` installs the loader during a normal install, `--status` prints which layer owns the profile, and `Get-BofFlags -NoLoader` reproduces the fallback form for diagnostics.
 - **Merged `run.bat` + `Launch.bat` into `Launcher.bat`.** Both old files are now 3-line forwarding shims (existing desktop shortcuts keep working). The two launchers had drifted: `Launch.bat` passed a different `--disable-features` list than `run.bat`, which alone could make the profile look "changed from outside".
 - **All paths are relative.** No script builds a path by hand any more: `src/common.ps1` resolves `RootDir / BinDir / DataDir / ProfileDir / LocalState` and everything else dot-sources it. `install.ps1` is new and replaces the 150-line `install.bat`; `update.ps1`, `fix-shields.ps1`, `make-default.ps1` and `bypass.ps1` were reworked the same way.
 - Update no longer writes refreshed files by guessing names: `src/update.ps1` owns one `$PACKAGE_FILES` / `$PACKAGE_DIRS` list and verifies the package contains `Launcher.bat`, `src\common.ps1`, `src\bof.ps1` and `config\defaults.json`.

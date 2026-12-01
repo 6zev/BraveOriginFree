@@ -369,7 +369,8 @@ function Get-BofFlags {
     #>
     param(
         [string]$RootDir,
-        [switch]$AsRegistration  # %1 placeholder form for registry commands
+        [switch]$AsRegistration,  # %1 placeholder form for registry commands
+        [switch]$NoLoader         # pretend Chrome++ is missing (diagnostics/tests)
     )
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
@@ -386,8 +387,17 @@ function Get-BofFlags {
     )
     if ($d.DisableTamperedDseReset) { $featureOff += 'ResetTamperedDefaultSearchEngine' }
 
-    $flags = @(
-        ('--user-data-dir="{0}"' -f $p.DataDir)
+    # Portable profile ownership. With Chrome++ installed, chrome++.ini owns
+    # data_dir and cache_dir (that is the whole point of the loader, and how
+    # helium_browser_portable does it). The flags are only emitted as a
+    # fallback so a failed Chrome++ download can never leave the browser
+    # pointing at the system profile.
+    $loader = Get-BofChromePlusState -RootDir $p.RootDir
+    $portableByLoader = ($d.UseChromePlus -and $loader.Active -and -not $NoLoader)
+
+    $flags = @()
+    if (-not $portableByLoader) { $flags += ('--user-data-dir="{0}"' -f $p.DataDir) }
+    $flags += @(
         '--no-first-run'
         '--no-default-browser-check'
         # Skip the OS "make Brave default?" bubble every launch; the portable
@@ -405,9 +415,9 @@ function Get-BofFlags {
         '--disable-brave-tor'
         '--disable-sync'
         '--disable-background-mode'
-        ('--disk-cache-dir="{0}"' -f (Join-Path $p.DataDir 'cache'))
         ('--crash-dumps-dir="{0}"' -f (Join-Path $p.DataDir 'crash'))
     )
+    if (-not $portableByLoader) { $flags += ('--disk-cache-dir="{0}"' -f (Join-Path $p.DataDir 'cache')) }
 
     # Machine-independent pref hashing + no DPAPI binding: this is what keeps
     # a USB-stick profile from being "reset because it changed outside Brave"
@@ -1187,6 +1197,19 @@ function Restore-BofCryptKeyForMachine {
         Write-Host '[~] Restored this machine''s cookie key (the profile carried another PC''s key).' -ForegroundColor Yellow
     }
     return 'restored'
+}
+
+function Test-BofPortableByLoader {
+    <#
+      $true when Chrome++ is installed and configured, i.e. when chrome++.ini
+      (not the command line) owns data_dir / cache_dir.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    $state = Get-BofChromePlusState -RootDir $p.RootDir
+    return ($d.UseChromePlus -and $state.Active)
 }
 
 function Get-BofChromePlusState {

@@ -126,10 +126,13 @@ from outside" and resets the lot.
 
 Four things in this repo handle it:
 
-1. **One flag set.** `Launcher.bat` -> `src\common.ps1` -> `Get-BofFlags` is the only command line
-   that ever starts the browser. It now also passes `--disable-machine-id` (a Brave switch that
-   stops deriving the pref-hash key from the machine) and appends
-   `ResetTamperedDefaultSearchEngine` to `--disable-features` (the DSE bubble next to the URL bar).
+1. **One flag set, and the profile is owned by the loader.** `bin\chrome++.ini` sets
+   `data_dir` / `cache_dir` (Chrome++ is installed by `install.bat` / `Launcher.bat --chromeplus`),
+   and `src\common.ps1` -> `Get-BofFlags` keeps only the behaviour switches:
+   `--disable-machine-id` (stops Brave deriving the pref-hash key from the machine) and
+   `ResetTamperedDefaultSearchEngine` appended to `--disable-features` (the DSE bubble).
+   If the loader is missing, the launcher falls back to `--user-data-dir` / `--disk-cache-dir`
+   so a failed download can never point the browser at the system profile.
 2. **Registry policy** (`Policies.bat`). Policy values are authoritative: they win over the
    profile, survive a reset and need no network. Writes `DefaultSearchProvider*`,
    `HomepageLocation` / `HomepageIsNewTabPage` / `ShowHomeButton`, `RestoreOnStartupURLs` and
@@ -295,6 +298,41 @@ The old launchers passed `--disable-component-update` and pointed at a fresh `--
 
 ---
 
+## 🧱 Portable layer: Chrome++ owns the profile
+
+Layout, deliberately close to
+[helium_browser_portable](https://github.com/hoangxg4/helium_browser_portable):
+
+```
+BraveOriginFree/
+├── Launcher.bat            start (thin: resolves %~dp0, calls src\bof.ps1)
+├── run.bat / Launch.bat    compatibility shims -> Launcher.bat
+├── bin/                    the browser folder (Helium\ in helium portable)
+│   ├── brave.exe
+│   ├── version.dll         Chrome++ loader
+│   └── chrome++.ini        data_dir / cache_dir / command_line live here
+├── data/                   profile (Data\ in helium portable)
+│   ├── Local State, Default\ ...
+│   └── cache/              cache (Cache\ in helium portable)
+├── config/                 defaults.json (the only file a user edits)
+└── src/                    common.ps1 + one entry point per .bat
+```
+
+Why the profile is configured from `bin\chrome++.ini` instead of patching the command line:
+
+* the `.bat` no longer has to carry paths, so a shortcut, a file association or a
+  "open with" all behave the same as a double-click;
+* Chrome++ applies `data_dir` **inside** the browser process, before the profile is opened, so
+  there is no window where Brave could fall back to `%LOCALAPPDATA%`;
+* one ini is also the place to turn on tab/hotkey niceties without touching the launcher.
+
+`src\common.ps1` still validates the result: `--status` prints `profile owner`, and
+`Get-BofFlags -NoLoader` reproduces the fallback command line for diagnostics.
+
+> Chrome++ is not the reset guard, and it is not the activation. Those stay in
+> `src\common.ps1` (Local State merge, policy, seeding, per-machine vault). The loader only
+> decides *where the profile lives* and *how the browser is started*.
+
 ## 📂 Project Structure
 
 ```
@@ -307,6 +345,8 @@ BraveOriginFree/
 ├── FixShields.bat      # Shields repair         -> src\fix-shields.ps1
 ├── Policies.bat        # settings policies      -> src\policies.ps1
 ├── MakeDefault.bat     # default browser        -> make-default.ps1
+├── bin\                # browser folder: brave.exe + version.dll + chrome++.ini
+├── data\               # profile (Local State, Default\, cache\) - created on first run
 ├── config/
 │   ├── defaults.json   # the ONLY config a user edits
 │   └── policies.json   # reference copy of the applied policy
@@ -319,7 +359,10 @@ BraveOriginFree/
 │   ├── policies.ps1    # registry policies (reset guard, layer 1)
 │   ├── bypass.ps1      # standalone activation patcher for existing profiles
 │   └── promo.ps1       # release blurb generator
-├── tools/verify-ps1.ps1 # parse-check every script (dev)
+├── tools/
+│   ├── verify-ps1.ps1       # parse-check every script (dev)
+│   ├── test-strictmode.ps1  # Local State fixtures (dev/CI)
+│   └── test-resetdiag.ps1   # reset guard / vault / loader fixtures (dev/CI)
 ├── profile/            # seed Local State shipped in releases
 └── README.md
 ```

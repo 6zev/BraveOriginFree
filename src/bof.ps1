@@ -148,7 +148,9 @@ function Show-BofStatus {
     Write-Host ''
     Write-Host ' Loader' -ForegroundColor Cyan
     $cpState = Get-BofChromePlusState -RootDir $P.RootDir
+    $byLoader = Test-BofPortableByLoader
     Write-Host ("   Chrome++       {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Launcher.bat --chromeplus)' })) -ForegroundColor Gray
+    Write-Host ("   profile owner  {0}" -f $(if ($byLoader) { 'chrome++.ini (data_dir/cache_dir)' } else { 'command line (--user-data-dir fallback)' })) -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Reset guard baseline' -ForegroundColor Cyan
     $tp = Get-BofTrackedPrefState -RootDir $P.RootDir
