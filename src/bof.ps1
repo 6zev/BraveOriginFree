@@ -27,13 +27,17 @@
               instead of resetting DSE / homepage / pinned tabs / extensions
   chromeplus  report / install the Chrome++ loader (version.dll + ini).
               Loader only: it does not change cookies or the pref MACs.
+  packageloader
+              build-time: install the loader and write chrome++.ini carrying
+              the full switch set, so a BARE bin\brave.exe starts activated
+              with the same flags as the launcher (used by CI packaging).
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
-                 'resetdiag','tamper','untamper','rebaseline','chromeplus','help')]
+                 'resetdiag','tamper','untamper','rebaseline','chromeplus','packageloader','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -331,6 +335,26 @@ function Invoke-BofChromePlus {
     return 0
 }
 
+function Invoke-BofPackageLoader {
+    <#
+      Used by the release workflow. Writes the loader + an ini whose
+      command_line is the loader form of Get-BofFlags, so double-clicking
+      bin\brave.exe (no .bat at all) starts the browser with the same switches
+      as Launcher.bat and reads the profile shipped in data\.
+    #>
+    param([switch]$SkipDownload)
+
+    $flags = Get-BofFlags -RootDir $P.RootDir -ForLoader
+    if (-not $SkipDownload) {
+        $tag = Install-BofChromePlus -RootDir $P.RootDir
+        Write-Host ("[O] Chrome++ {0} staged in bin\." -f $tag) -ForegroundColor Green
+    }
+    $ini = New-BofChromePlusIni -RootDir $P.RootDir -CommandLine $flags
+    Write-Host ("[O] {0}" -f $ini) -ForegroundColor Green
+    Write-Host ("    command_line = {0}" -f $flags) -ForegroundColor Gray
+    return 0
+}
+
 function Invoke-BofRebaseline {
     Show-BofBanner 'Dropping the pref-MAC baseline'
     if (Test-BofRunning) {
@@ -358,6 +382,7 @@ switch ($Action) {
     'untamper'  { exit (Invoke-BofTamper -Restore) }
     'rebaseline'{ exit (Invoke-BofRebaseline) }
     'chromeplus'{ exit (Invoke-BofChromePlus -CheckOnly:$CheckOnly) }
+    'packageloader'{ exit (Invoke-BofPackageLoader -SkipDownload:$CheckOnly) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

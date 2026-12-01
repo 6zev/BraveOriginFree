@@ -277,6 +277,19 @@ try {
     # diagnostics can force the fallback form
     Check ((Get-BofFlags -RootDir $rootFlags -NoLoader) -match '--user-data-dir') '-NoLoader forces the fallback flags' 'ignored'
 
+    # ---- 11. the form that goes into chrome++.ini ------------------------
+    $iniForm = Get-BofFlags -RootDir $rootFlags -ForLoader
+    Check (-not ($iniForm -match '--user-data-dir')) 'ini form has no --user-data-dir' 'leaked portable flag'
+    Check (-not ($iniForm -match '--disk-cache-dir')) 'ini form has no --disk-cache-dir' 'leaked cache flag'
+    Check (-not ($iniForm -match '--crash-dumps-dir')) 'ini form has no absolute crash dir' 'leaked absolute path'
+    Check ($iniForm -match '--disable-machine-id') 'ini form keeps the reset-guard switches' 'missing'
+    Check ($iniForm -match 'ResetTamperedDefaultSearchEngine') 'ini form keeps the DSE feature' 'missing'
+    Check ($iniForm -match '--no-first-run') 'ini form keeps --no-first-run' 'missing'
+
+    $iniWithFlags = New-BofChromePlusIni -RootDir $rootFlags -CommandLine $iniForm
+    $iniFlags = (Get-Content -LiteralPath $iniWithFlags -Raw) -match ('command_line=' + [regex]::Escape($iniForm))
+    Check ($iniFlags) 'ini carries the whole switch set on command_line' 'command_line empty or truncated'
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

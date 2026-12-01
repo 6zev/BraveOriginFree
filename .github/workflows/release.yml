@@ -129,9 +129,35 @@ jobs:
             Copy-Item 'profile\Local State' -Destination "$relDir\data\Local State" -Force
           }
 
+          # Bake the launcher's own seed step into the package: master_preferences
+          # (homepage / search / home button / pinned tabs) is then already there
+          # for the profile Brave is about to create.
+          & pwsh -NoProfile -File (Join-Path $relDir 'src\bof.ps1') -Action seed
+          if ($LASTEXITCODE -ne 0) { throw 'seeding the staged package failed' }
+          # ... but never ship the fingerprint files: they describe the runner,
+          # not the machine the user will open the package on.
+          foreach ($leftover in @('.bof-path','.bof-machine','.bof-vault')) {
+            $p2 = Join-Path (Join-Path $relDir 'data') $leftover
+            if (Test-Path $p2) { Remove-Item -LiteralPath $p2 -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+
+          # Chrome++ inside the package: a bare double-click of bin\brave.exe then
+          # reads data\ (data_dir from the ini) and gets the full switch set from
+          # command_line - i.e. Origin is already activated, no .bat involved.
+          & pwsh -NoProfile -File (Join-Path $relDir 'src\bof.ps1') -Action packageloader
+          if ($LASTEXITCODE -ne 0) { throw 'packaging the Chrome++ loader failed' }
+
+          # GPL-3.0: ship the licence of the bundled DLL next to it.
+          try {
+            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Bush2021/chrome_plus/main/LICENSE' `
+              -OutFile (Join-Path $relDir 'bin\chrome++-LICENSE.txt') -UseBasicParsing -TimeoutSec 30
+          } catch { Write-Host 'warning: could not fetch the Chrome++ licence' }
+
           # Sanity check: every script must resolve its own paths. A missing
           # src\common.ps1 in the package is the #1 portable-install breakage.
-          foreach ($req in @('Launcher.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json')) {
+          foreach ($req in @('Launcher.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json',
+                            'bin\brave.exe','bin\version.dll','bin\chrome++.ini',
+                            'data\Local State','data\master_preferences')) {
             if (-not (Test-Path (Join-Path $relDir $req))) { throw "package is missing $req" }
           }
 

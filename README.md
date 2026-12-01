@@ -45,6 +45,15 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 3. Double-click `install.bat`
 4. Done! A desktop shortcut will be created
 
+### Nothing to set up: the package is already activated
+
+The release ZIP ships `data\Local State` (`purchase_validated`), a pre-generated
+`data\master_preferences`, and Chrome++ (`bin\version.dll` + `bin\chrome++.ini` whose
+`command_line` carries the full switch set). So **double-clicking `bin\brave.exe` directly opens
+an activated Brave Origin using the profile in `data\`** - no `.bat`, no first-run wizard, no
+system profile. The `.bat` launchers remain the recommended path because they add the reset guard,
+the per-machine vault and the diagnostics.
+
 ### Launching
 - **Launcher:** double-click `Launcher.bat` (the only launcher; one code path, one flag set)
 - **Diagnostics:** `Launcher.bat --status` -> paths, activation, reset guard, active policies
@@ -91,6 +100,24 @@ Brave Origin reads activation from `Local State`. This project writes the same v
 {"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}}
 ```
 The check is entirely local — no Brave servers contacted for validation.
+
+### How the release is put together
+
+`release.yml` does the patching at build time, not on your machine:
+
+1. download the official `brave-origin-v<v>-win32-x64.zip`,
+2. copy the launchers, `src\`, `config\` next to it,
+3. run `src\bof.ps1 -Action seed` inside the staged folder → `data\master_preferences` is
+   generated (and the runner-specific `.bof-path` / `.bof-machine` / `.bof-vault` are removed again),
+4. `src\bof.ps1 -Action packageloader` → downloads Chrome++ into `bin\` and writes
+   `chrome++.ini` with `data_dir=..\data`, `cache_dir=..\data\cache` and
+   `command_line=<Get-BofFlags -ForLoader>`,
+5. sanity-check that `bin\brave.exe`, `bin\version.dll`, `bin\chrome++.ini`,
+   `data\Local State` and `data\master_preferences` all exist, then zip.
+
+That is why a fresh ZIP needs no install step for the browser itself: the activation and the flag
+set are already inside the package. `install.bat` is only needed to (re)create the desktop
+shortcut / refresh the loader after an update.
 
 ### Why does Brave say "these settings were changed from outside of Brave"?
 

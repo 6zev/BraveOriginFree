@@ -370,7 +370,8 @@ function Get-BofFlags {
     param(
         [string]$RootDir,
         [switch]$AsRegistration,  # %1 placeholder form for registry commands
-        [switch]$NoLoader         # pretend Chrome++ is missing (diagnostics/tests)
+        [switch]$NoLoader,        # pretend Chrome++ is missing (diagnostics/tests)
+        [switch]$ForLoader        # form handed to chrome++.ini command_line
     )
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
@@ -393,6 +394,35 @@ function Get-BofFlags {
     # fallback so a failed Chrome++ download can never leave the browser
     # pointing at the system profile.
     $loader = Get-BofChromePlusState -RootDir $p.RootDir
+    # -ForLoader: the string that goes into chrome++.ini -> command_line, i.e.
+    # what a BARE brave.exe (double-click, no launcher) must receive. The ini
+    # owns data_dir/cache_dir, and absolute paths must not leak into a package
+    # that is meant to be copied, so the portable flags are dropped.
+    if ($ForLoader) {
+        $flags = @()
+        $flags += @('--no-first-run', '--no-default-browser-check', '--no-protocol-handler-intent')
+        $featureOff = @(
+            'BraveRewards', 'BraveWallet', 'BraveLeoAI', 'BraveNews', 'BraveTalk',
+            'BraveVPN', 'BraveTor', 'BraveP3A', 'BraveAds', 'Playlist',
+            'CryptoWallets', 'NativeBraveWallet', 'BraveNTPBrandedWallpaper',
+            'BraveTogether', 'BraveSpeedreader'
+        )
+        if ($d.DisableTamperedDseReset) { $featureOff += 'ResetTamperedDefaultSearchEngine' }
+        $flags += ('--disable-features={0}' -f ($featureOff -join ','))
+        $flags += @(
+            '--disable-brave-rewards', '--disable-brave-wallet', '--disable-brave-leo-ai',
+            '--disable-brave-news', '--disable-brave-talk', '--disable-brave-vpn',
+            '--disable-brave-tor', '--disable-sync', '--disable-background-mode'
+        )
+        if ($d.DisableMachineId)     { $flags += '--disable-machine-id' }
+        if ($d.DisableEncryptionWin) { $flags += '--disable-encryption-win' }
+        foreach ($extra in @($d.ExtraFlags)) {
+            if (-not [string]::IsNullOrWhiteSpace($extra)) { $flags += $extra.Trim() }
+        }
+        if ($AsRegistration) { $flags += '"%1"' }
+        return ($flags -join ' ')
+    }
+
     $portableByLoader = ($d.UseChromePlus -and $loader.Active -and -not $NoLoader)
 
     $flags = @()
@@ -1236,8 +1266,15 @@ function New-BofChromePlusIni {
       Writes bin\chrome++.ini. Paths use %app% (the folder brave.exe lives in),
       so the package stays portable. ignore_policies stays 0 on purpose: our
       reset guard relies on the registry policy layer.
+
+      -CommandLine is what a bare brave.exe gets (the packaged release fills it
+      with Get-BofFlags -ForLoader), so double-clicking the exe behaves like
+      the launcher.
     #>
-    param([string]$RootDir)
+    param(
+        [string]$RootDir,
+        [string]$CommandLine = ''
+    )
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     if (-not (Test-Path -LiteralPath $p.BinDir)) {
@@ -1250,7 +1287,7 @@ function New-BofChromePlusIni {
         '[general]'
         'data_dir=%app%\..\data'
         'cache_dir=%app%\..\data\cache'
-        'command_line='
+        ('command_line=' + $CommandLine)
         'win32k=0'
         '; 0 = keep honouring the registry policy layer our reset guard writes'
         'ignore_policies=0'
@@ -1261,6 +1298,37 @@ function New-BofChromePlusIni {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($ini, (($lines -join "`r`n") + "`r`n"), $utf8)
     return $ini
+}
+
+function Expand-BofArchive {
+    <#
+      Unpacks a .7z/.zip without adding a dependency: Windows 10+ ships
+      bsdtar (tar.exe) which reads 7z, GitHub's Windows images also ship 7z,
+      and a Linux dev box has p7zip. Returns the tool that worked, or $null.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    $attempts = @(
+        @{ Exe = 'tar.exe'; Arg = @('-xf', $Path, '-C', $Destination) }
+        @{ Exe = '7z.exe';  Arg = @('x', $Path, ('-o' + $Destination), '-y') }
+        @{ Exe = '7z';      Arg = @('x', $Path, ('-o' + $Destination), '-y') }
+        @{ Exe = 'bsdtar';  Arg = @('-xf', $Path, '-C', $Destination) }
+    )
+
+    foreach ($attempt in $attempts) {
+        $exe = Get-Command $attempt.Exe -ErrorAction SilentlyContinue
+        if (-not $exe) { continue }
+        try {
+            & $exe.Source @($attempt.Arg) 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0) {
+                return $attempt.Exe
+            }
+        } catch { }
+    }
+    return $null
 }
 
 function Install-BofChromePlus {
@@ -1290,22 +1358,11 @@ function Install-BofChromePlus {
     try {
         Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing -TimeoutSec 300
 
-        $extracted = $false
-        $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-        if ($tar) {
-            & $tar.Source -xf $tmp -C $stage 2>&1 | Out-Null
-            if ($LASTEXITCODE -eq 0) { $extracted = $true }
-        }
-        if (-not $extracted) {
-            $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
-            if ($sevenZip) {
-                & $sevenZip.Source x $tmp ('-o' + $stage) -y 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0) { $extracted = $true }
-            }
-        }
-        if (-not $extracted) {
+        $tool = Expand-BofArchive -Path $tmp -Destination $stage
+        if (-not $tool) {
             throw ('Could not unpack {0}. Install 7-Zip, or copy version.dll manually into {1}.' -f $asset.name, $p.BinDir)
         }
+        Write-Verbose ("[bof] unpacked with {0}" -f $tool)
 
         $dlls = @(Get-ChildItem -LiteralPath $stage -Recurse -Filter 'version.dll' -File -ErrorAction SilentlyContinue)
         if (@($dlls).Count -eq 0) { throw 'The archive does not contain version.dll.' }
@@ -1314,7 +1371,11 @@ function Install-BofChromePlus {
 
         if (-not (Test-Path -LiteralPath $p.BinDir)) { New-Item -ItemType Directory -Path $p.BinDir -Force | Out-Null }
         Copy-Item -LiteralPath $pick.FullName -Destination (Join-Path $p.BinDir 'version.dll') -Force
-        $null = New-BofChromePlusIni -RootDir $p.RootDir
+        # command_line carries what a BARE brave.exe needs, so double-clicking
+        # the exe behaves like Launcher.bat instead of opening an unconfigured
+        # browser with the system profile.
+        $loaderFlags = Get-BofFlags -RootDir $p.RootDir -ForLoader
+        $null = New-BofChromePlusIni -RootDir $p.RootDir -CommandLine $loaderFlags
         return $rel.tag_name
     } finally {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
