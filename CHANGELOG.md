@@ -39,6 +39,7 @@ All notable changes to this project will be documented here.
 - `_config.yml` had a broken `description` line (`Windows ??? Free`).
 
 ### Changed
+- **`Launcher.bat` renamed to `Brave.bat`** - the root entry point now reads like the browser it starts (helium-portable's `Helium Browser.bat`). Nothing else changes: it is the same wrapper around `src\bof.ps1`, the shortcut/registry entries point at it, and a `Launcher.bat` left behind by an older install keeps working because it only forwards to `src\bof.ps1`.
 - **Tidier package root.** `Launcher.bat` is the only `.bat` at the root; `install.bat`, `CheckUpdate.bat`, `FixShields.bat`, `Policies.bat` and `MakeDefault.bat` moved to `tools\`, and `make-default.ps1` moved to `src\`. `run.bat` / `Launch.bat` (compatibility shims for shortcuts made before the launcher merge) are gone.
 - **Shortcut, so nobody has to open `bin\`.** `New-BofShortcut` creates `Brave Origin Free.lnk` next to `Launcher.bat` on the first start (and on the desktop from `tools\install.bat`); the target is `Launcher.bat` with a minimised window, so the reset guard still runs without a console flash.
 - `tools\test-layout.ps1` (new, also run by CI before packaging): fails the build if a stray `.bat`/`.ps1` appears at the root, if a `tools\` script stops resolving `src\` relatively, if a `.bat` is not CRLF/BOM-free, or if any `.ps1` is not CRLF.

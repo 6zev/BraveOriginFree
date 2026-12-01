@@ -18,7 +18,10 @@
 
 ## ✨ What's New in Latest Version
 
-- 🧩 **One launcher, one flag set** - `run.bat` and `Launch.bat` were the same job with two different flag lists; they are now a single `Launcher.bat`. Both old names still work as forwarding shims so existing shortcuts keep firing.
+- 🧩 **One launcher, one flag set** - `run.bat` / `Launch.bat` / `Launcher.bat` were the same job
+  with three names (and, historically, two different flag lists). They are now a single
+  `Brave.bat`; copies left on disk by an older install still work, because they only forward to
+  `src\bof.ps1`.
 - 📁 **No hard-coded paths** - every script asks `src\common.ps1` for the layout (`bin\`, `data\`, `config\`). Copy the folder to another drive, USB stick or PC and nothing breaks.
 - 🚫 **"Brave reset these settings" fixed** - new reset guard + `Policies.bat`: Default Search Engine, extensions, pinned tabs and *Show home button* survive a machine/folder change instead of being wiped as "changed from outside of Brave".
 - 🛡️ **Shields filter lists fixed** - Removed `--disable-component-update`, the flag that stopped Brave from downloading the default Shields lists. New `FixShields.bat` to diagnose and repair.
@@ -56,12 +59,16 @@ the per-machine vault and the diagnostics.
 
 ### Launching
 
-Double-click **`Launcher.bat`** once: it creates **`Brave Origin Free.lnk`** next to itself (the
-target is a relative-resolved `Launcher.bat` with a minimised window, so no console flash and you
+Double-click **`Brave.bat`** once: it creates **`Brave Origin Free.lnk`** next to itself (the
+target is a relative-resolved `Brave.bat` with a minimised window, so no console flash and you
 never enter `bin\`). From then on use the shortcut. It is created per machine on purpose - a
 `.lnk` stores an absolute path, so one baked in the ZIP would point at the build machine. that is
-also why the release pipeline refuses to ship a `.lnk` at all. `Launcher.bat` itself is
-the only `.bat` at the root; maintenance entry points are tucked into `tools\`:
+also why the release pipeline refuses to ship a `.lnk` at all.
+
+`Brave.bat` is the only `.bat` at the root. It is the old `Launcher.bat` renamed so the root reads
+like helium-portable's `Helium Browser.bat`; a `Launcher.bat` left behind by an older install keeps
+working, because all it does is forward to `src\bof.ps1`. Maintenance entry points are tucked into
+`tools\`:
 
 ```
 tools\install.bat        first-time install / repair
@@ -72,10 +79,10 @@ tools\MakeDefault.bat    register as the default browser
 ```
 
 ### Older names
-- **Launcher:** double-click `Launcher.bat` (the only launcher; one code path, one flag set)
-- **Diagnostics:** `Launcher.bat --status` -> paths, activation, reset guard, active policies
+- **Launcher:** double-click `Brave.bat` (the only launcher; one code path, one flag set)
+- **Diagnostics:** `Brave.bat --status` -> paths, activation, reset guard, active policies
 - **Desktop Shortcut:** "Brave Origin Free"
-- `run.bat` / `Launch.bat` still exist as 3-line shims that forward to `Launcher.bat`, so shortcuts created by older versions keep working
+- `run.bat` / `Launch.bat` still exist as 3-line shims that forward to `Brave.bat`, so shortcuts created by older versions keep working
 
 ### Settings keep resetting? (portable, moved to another PC)
 Run `Policies.bat` -> **2**. See [Why does Brave say "these settings were changed from outside of Brave"?](#why-does-brave-say-these-settings-were-changed-from-outside-of-brave)
@@ -171,7 +178,7 @@ from outside" and resets the lot.
 Four things in this repo handle it:
 
 1. **One flag set, and the profile is owned by the loader.** `bin\chrome++.ini` sets
-   `data_dir` / `cache_dir` (Chrome++ is installed by `install.bat` / `Launcher.bat --chromeplus`),
+   `data_dir` / `cache_dir` (Chrome++ is installed by `install.bat` / `Brave.bat --chromeplus`),
    and `src\common.ps1` -> `Get-BofFlags` keeps only the behaviour switches:
    `--disable-machine-id` (stops Brave deriving the pref-hash key from the machine) and
    `ResetTamperedDefaultSearchEngine` appended to `--disable-features` (the DSE bubble).
@@ -189,7 +196,7 @@ Four things in this repo handle it:
 4. **Optional re-baseline.** With `"RebaselineOnMachineChange": true` the launcher deletes
    `Secure Preferences` when it notices a new PC/account, so Brave re-stamps fresh MACs from the
    current values instead of resetting anything. Off by default (it also drops the anti-hijack
-   baseline). Same thing by hand: `Launcher.bat --rebaseline`.
+   baseline). Same thing by hand: `Brave.bat --rebaseline`.
 
 Everything the guard uses is configurable in **`config\defaults.json`**:
 
@@ -215,11 +222,11 @@ Everything the guard uses is configurable in **`config\defaults.json`**:
 ### Force the popup back (so you can verify the fix)
 
 ```
-Launcher.bat --resetdiag     # what got reset, when, and whether cookies still decrypt here
-Launcher.bat --tamper       # edits the 5 tracked prefs like a foreign program would
-                            # -> start Launcher.bat: the dialog must appear
-Launcher.bat --untamper     # restore Preferences from Preferences.bof-tamper-backup
-Launcher.bat --rebaseline   # drop Secure Preferences so Brave re-stamps the MACs
+Brave.bat --resetdiag     # what got reset, when, and whether cookies still decrypt here
+Brave.bat --tamper       # edits the 5 tracked prefs like a foreign program would
+                            # -> start Brave.bat: the dialog must appear
+Brave.bat --untamper     # restore Preferences from Preferences.bof-tamper-backup
+Brave.bat --rebaseline   # drop Secure Preferences so Brave re-stamps the MACs
 ```
 
 `--tamper` touches `browser.show_home_button`, `homepage` and `pinned_tabs`, which is enough for
@@ -235,7 +242,7 @@ and, on current builds, `os_crypt.app_bound_encrypted_key` (bound to the app pat
 the folder to another PC or another Windows account and the key cannot be decrypted, so Chromium
 discards every cookie it cannot read: all sessions are gone, not because Brave reset them.
 
-`Launcher.bat --resetdiag` reports this directly (`DPAPI key on this PC: decryptable /
+`Brave.bat --resetdiag` reports this directly (`DPAPI key on this PC: decryptable /
 NOT decryptable`). There is no runtime switch that turns cookie encryption off in current Brave:
 `--disable-encryption-win` is still declared in `brave_switches.h` but no code consumes it any
 more (verified against brave-core master), so the flag exists in `config\defaults.json` for builds
@@ -282,7 +289,7 @@ data\.bof-vault\<pc+account hash>\extensions.json   # that PC's extension regist
   overwritten without `-Force`.
 
 Both are on by default (`KeepCookieKeyPerMachine`, `KeepExtensionBackup`) and
-both are reported by `Launcher.bat --resetdiag`:
+both are reported by `Brave.bat --resetdiag`:
 
 ```
  Per-machine vault (data\.bof-vault\<machine>\)
@@ -297,7 +304,7 @@ both are reported by `Launcher.bat --resetdiag`:
 > extension that was already dropped before that cannot be re-registered from a
 > snapshot - install it once more, and it will survive the next round trip.
 
-### Chrome++ loader (optional, `Launcher.bat --chromeplus`)
+### Chrome++ loader (optional, `Brave.bat --chromeplus`)
 
 [Chrome++ Next](https://github.com/Bush2021/chrome_plus) is a `version.dll` that is loaded next to
 `brave.exe` and owns the portable data directory from inside the process, so the launcher no longer
@@ -305,7 +312,7 @@ has to flash a console window and shortcuts/file associations work without a `.b
 repo can install it for you:
 
 ```
-Launcher.bat --chromeplus      # downloads the newest Chrome++ release, drops version.dll in bin\
+Brave.bat --chromeplus      # downloads the newest Chrome++ release, drops version.dll in bin\
                                # and writes bin\chrome++.ini
 ```
 
@@ -349,8 +356,8 @@ Layout, deliberately close to
 
 ```
 BraveOriginFree/
-├── Launcher.bat            start (thin: resolves %~dp0, calls src\bof.ps1)
-├── run.bat / Launch.bat    compatibility shims -> Launcher.bat
+├── Brave.bat            start (thin: resolves %~dp0, calls src\bof.ps1)
+├── run.bat / Launch.bat    compatibility shims -> Brave.bat
 ├── bin/                    the browser folder (Helium\ in helium portable)
 │   ├── brave.exe
 │   ├── version.dll         Chrome++ loader
@@ -381,8 +388,8 @@ Why the profile is configured from `bin\chrome++.ini` instead of patching the co
 
 ```
 BraveOriginFree/
-├── Brave Origin Free.lnk   # double-click this (created by the first Launcher.bat start)
-├── Launcher.bat        # the ONLY entry point at the root (status / seed / help)
+├── Brave Origin Free.lnk   # double-click this (created by the first Brave.bat start)
+├── Brave.bat           # the ONLY entry point at the root (status / seed / help)
 ├── bin\                # browser folder: brave.exe + version.dll + chrome++.ini
 ├── data\               # profile (Local State, Default\, cache\) - created on first run
 ├── config/

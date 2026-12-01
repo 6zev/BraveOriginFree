@@ -23,7 +23,7 @@ $ApiBase   = "https://api.github.com/repos/$OwnRepo"
 $BraveApi  = 'https://api.github.com/repos/brave/brave-browser'
 
 # Files a package refreshes inside an existing install (root-relative).
-$PACKAGE_FILES = @('Launcher.bat', 'README.md', 'CHANGELOG.md', 'LICENSE')
+$PACKAGE_FILES = @('Brave.bat', 'README.md', 'CHANGELOG.md', 'LICENSE')
 $PACKAGE_DIRS = @('src', 'config', 'tools')
 
 function Write-Info($m) { Write-Host ("  " + $m) -ForegroundColor Gray }
@@ -216,7 +216,7 @@ try {
             $null = Install-BofChromePlus -RootDir $P.RootDir
             Write-Info 'Chrome++ loader reinstalled next to the new brave.exe.'
         } catch {
-            Write-Warn2 ("Chrome++ not reinstalled: {0} (run Launcher.bat --chromeplus)" -f $_.Exception.Message)
+            Write-Warn2 ("Chrome++ not reinstalled: {0} (run Brave.bat --chromeplus)" -f $_.Exception.Message)
         }
     }
 } catch {
@@ -237,5 +237,5 @@ Write-Ok 'Activation and reset guard re-applied.'
 if ($report.Seeded) { Write-Info 'Profile re-seeded (master_preferences refreshed).' }
 
 Write-Host ''
-Write-Ok ("Done. v{0} is ready - run Launcher.bat." -f $latest)
+Write-Ok ("Done. v{0} is ready - run Brave.bat." -f $latest)
 exit 0

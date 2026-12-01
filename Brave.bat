@@ -1,6 +1,6 @@
 @echo off
 REM ===========================================================================
-REM  BraveOriginFree - single launcher
+REM  BraveOriginFree - single launcher (Brave.bat)
 REM
 REM  Replaces run.bat + Launch.bat. They were byte-for-byte the same job with
 REM  two different flag lists, so half the "Brave reset these settings" reports

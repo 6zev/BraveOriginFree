@@ -45,7 +45,7 @@ function Get-BofPath {
     <#
       Resolves the layout used by every script.
 
-      RootDir    repo / package root (contains Launcher.bat, bin, data)
+      RootDir    repo / package root (contains Brave.bat, bin, data)
       SrcDir     <root>\src
       BinDir     <root>\bin                (brave.exe lives here)
       DataDir    <root>\data               (the --user-data-dir: Local State, Default\)
@@ -90,7 +90,7 @@ function Get-BofPath {
         MachineRecord = (Join-Path $data '.bof-machine')
         LocalState = $local
         OriginExe  = (Join-Path $bin 'brave.exe')
-        Launcher   = (Join-Path $root 'Launcher.bat')
+        Launcher   = (Join-Path $root 'Brave.bat')
         ToolsDir   = (Join-Path $root 'tools')
         Shortcut   = (Join-Path $root ($script:BofDisplayName + '.lnk'))
         VersionFile= (Join-Path $root 'version.txt')
@@ -122,7 +122,7 @@ function Read-BofJson {
 # Set-StrictMode -Version 2.0 (top of this file) turns ANY read of a property
 # that does not exist yet into a terminating PropertyNotFoundException:
 #
-#   Launcher.bat ->
+#   Brave.bat ->
 #     src\bof.ps1 : The property 'show_home_button' cannot be found on this object.
 #
 # That is fatal in the worst place possible: Local State / Preferences are
@@ -344,7 +344,7 @@ function Get-BofDefaults {
         # Chrome++ (version.dll next to brave.exe): kills the launcher console,
         # owns data_dir/cache_dir and appends switches from a DLL instead of a
         # .bat. Loader only - it does not touch cookies, os_crypt or the
-        # tracked-pref MACs. Launcher.bat --chromeplus installs it.
+        # tracked-pref MACs. Brave.bat --chromeplus installs it.
         UseChromePlus                 = $true
         ChromePlusRepo                = 'Bush2021/chrome_plus'
     }
@@ -1236,8 +1236,8 @@ function Restore-BofCryptKeyForMachine {
 
 function New-BofShortcut {
     <#
-      Creates the "Brave Origin Free" shortcut next to Launcher.bat (and, with
-      -Desktop, on the desktop). The target is Launcher.bat with a minimised
+      Creates the "Brave Origin Free" shortcut next to Brave.bat (and, with
+      -Desktop, on the desktop). The target is Brave.bat with a minimised
       window, so the guard still runs but the user never sees a console and
       never has to walk into bin\.
     #>
@@ -1420,7 +1420,7 @@ function Install-BofChromePlus {
         if (-not (Test-Path -LiteralPath $p.BinDir)) { New-Item -ItemType Directory -Path $p.BinDir -Force | Out-Null }
         Copy-Item -LiteralPath $pick.FullName -Destination (Join-Path $p.BinDir 'version.dll') -Force
         # command_line carries what a BARE brave.exe needs, so double-clicking
-        # the exe behaves like Launcher.bat instead of opening an unconfigured
+        # the exe behaves like Brave.bat instead of opening an unconfigured
         # browser with the system profile.
         $loaderFlags = Get-BofFlags -RootDir $p.RootDir -ForLoader
         $null = New-BofChromePlusIni -RootDir $p.RootDir -CommandLine $loaderFlags
@@ -1664,7 +1664,7 @@ function Invoke-BofTamperTrackedPrefs {
     }
 
     if (-not (Test-Path -LiteralPath $p.Preferences)) {
-        throw ('No profile yet: {0} is missing. Run Launcher.bat once first.' -f $p.Preferences)
+        throw ('No profile yet: {0} is missing. Run Brave.bat once first.' -f $p.Preferences)
     }
     if (Test-BofRunning) { Stop-BofBrowser | Out-Null }
 
@@ -1730,7 +1730,7 @@ function Get-BofLaunchersWithBadFlag {
     # matches the flag inside its own comment and reports a false BROKEN.
     # Root launcher plus the maintenance .bat files (tools\). Scanning
     # common.ps1 itself would match the flag inside its own comment.
-    $targets = @(Join-Path $p.RootDir 'Launcher.bat')
+    $targets = @(Join-Path $p.RootDir 'Brave.bat')
     foreach ($n in @('install.bat', 'CheckUpdate.bat', 'FixShields.bat', 'Policies.bat', 'MakeDefault.bat')) {
         $targets += (Join-Path (Join-Path $p.RootDir 'tools') $n)
     }
@@ -1750,7 +1750,7 @@ function Get-BofExitCode {
       $LASTEXITCODE only exists once a native/child process has run. Reading it
       before that is a StrictMode 2.0 error ("The variable '$LASTEXITCODE'
       cannot be retrieved because it has not been set"), which made
-      Launcher.bat print a red error and return 1 *after* the browser had
+      Brave.bat print a red error and return 1 *after* the browser had
       already started. Ask through here instead of using $LASTEXITCODE raw.
     #>
     param([int]$Default = 0)

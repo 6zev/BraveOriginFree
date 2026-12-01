@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Registers a ProgID + StartMenuInternet application under HKCU and points the
-  open command at Launcher.bat, never at brave.exe directly. That way every
+  open command at Brave.bat, never at brave.exe directly. That way every
   launch goes through the one code path in src\common.ps1 (seed + reset guard
   + identical flags) instead of inventing a second command line -- a second
   command line is what made Brave think the profile came "from outside".
@@ -29,7 +29,7 @@ if (-not (Test-Path -LiteralPath $P.OriginExe)) {
 
 $AppName  = $script:BofDisplayName
 $ProgId   = 'BraveOriginFreeHTML'
-$Launcher = Join-Path $P.RootDir 'Launcher.bat'
+$Launcher = Join-Path $P.RootDir 'Brave.bat'
 $OpenCmd  = ('"{0}" "%1"' -f $Launcher)
 
 Write-Host '============================================' -ForegroundColor Cyan

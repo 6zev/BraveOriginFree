@@ -9,7 +9,7 @@
 
   Paths come from src\common.ps1 only. Everything is relative to the folder
   this file sits in, so the finished folder is portable: copy it anywhere and
-  Launcher.bat still finds bin\ and data\.
+  Brave.bat still finds bin\ and data\.
 
 .PARAMETER Version
   Exact Brave Origin version (e.g. 1.92.140) or 'latest'.
@@ -61,7 +61,7 @@ function Add-BofDesktopShortcut {
 
     $p = Get-BofPath -RootDir $RootDir
 
-    # One factory for both shortcuts: next to Launcher.bat (so the package
+    # One factory for both shortcuts: next to Brave.bat (so the package
     # root has something to double-click) and on the desktop.
     $made = @(New-BofShortcut -RootDir $p.RootDir -Desktop -Force)
     if (@($made).Count -gt 0) { return $made[0] }
@@ -181,7 +181,7 @@ if ((Get-BofDefaults).UseChromePlus) {
         Write-Ok ("Chrome++ {0} installed (bin\version.dll + bin\chrome++.ini)." -f $tag)
     } catch {
         Write-Warn3 ("Chrome++ not installed: {0}" -f $_.Exception.Message)
-        Write-Warn3 'The launcher will fall back to --user-data-dir; retry later with Launcher.bat --chromeplus'
+        Write-Warn3 'The launcher will fall back to --user-data-dir; retry later with Brave.bat --chromeplus'
     }
 } else {
     Write-Step 'UseChromePlus is false - profile flags stay on the command line.'
@@ -207,8 +207,8 @@ Write-Host ' ============================================' -ForegroundColor Cyan
 Write-Host '    Ready.' -ForegroundColor Cyan
 Write-Host ' ============================================' -ForegroundColor Cyan
 Write-Host ''
-Write-Host '  Launcher.bat     start the browser'
-Write-Host '  Launcher.bat --status   diagnostics'
+Write-Host '  Brave.bat     start the browser'
+Write-Host '  Brave.bat --status   diagnostics'
 Write-Host '  Policies.bat     stop "Brave reset these settings" on folder moves'
 Write-Host '  FixShields.bat   repair Shields filter lists'
 Write-Host '  CheckUpdate.bat  update'
@@ -227,9 +227,9 @@ if (-not $Yes) {
     }
 }
 if ($answer -notmatch '^[Nn]') {
-    & (Join-Path $P.RootDir 'Launcher.bat')
+    & (Join-Path $P.RootDir 'Brave.bat')
 } else {
-    Write-Host 'Done. Double-click Launcher.bat when you are ready.' -ForegroundColor Cyan
+    Write-Host 'Done. Double-click Brave.bat when you are ready.' -ForegroundColor Cyan
 }
 
 exit 0

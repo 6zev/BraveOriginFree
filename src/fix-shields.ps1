@@ -60,7 +60,7 @@ Write-Info ("Data dir: {0}" -f $P.DataDir)
 Write-Info ("Component dirs: {0}   Files: {1}" -f $state.ComponentDirs, $state.ListFiles)
 
 if (-not $state.Exists) {
-    Write-Warn2 'Data dir does not exist yet - run Launcher.bat once, then re-check.'
+    Write-Warn2 'Data dir does not exist yet - run Brave.bat once, then re-check.'
 } elseif ($state.CacheOk) {
     Write-Ok 'Adblock component cache present.'
 } else {

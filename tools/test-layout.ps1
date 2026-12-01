@@ -39,7 +39,7 @@ function Get-RawText($path) {
 # ---- 1. one launcher at the root ------------------------------------------
 $rootBats = @(Get-ChildItem -LiteralPath $root -Filter *.bat -File | Sort-Object Name)
 $rootNames = @($rootBats | ForEach-Object { $_.Name })
-Check ($rootNames -contains 'Launcher.bat') 'Launcher.bat exists at the root' ('found: ' + ($rootNames -join ', '))
+Check ($rootNames -contains 'Brave.bat') 'Brave.bat exists at the root' ('found: ' + ($rootNames -join ', '))
 Check (@($rootNames).Count -eq 1) 'no other .bat at the root' ('found: ' + ($rootNames -join ', '))
 
 # ---- 2. maintenance entry points live in tools\ ----------------------------
@@ -56,10 +56,10 @@ foreach ($stray in @('run.bat', 'Launch.bat', 'make-default.ps1')) {
 Check (Test-Path -LiteralPath (Join-Path (Join-Path $root 'src') 'make-default.ps1')) 'src\make-default.ps1 exists' 'missing'
 
 # ---- 4. relative path resolution, no hard-coded roots ----------------------
-$launcher = Get-RawText (Join-Path $root 'Launcher.bat')
+$launcher = Get-RawText (Join-Path $root 'Brave.bat')
 # Either inline (%~dp0src\bof.ps1) or via a variable (APP_DIR=%~dp0 + %APP_DIR%src\...)
-Check ($launcher -match '%~dp0') 'Launcher.bat derives its path from %~dp0' 'no %~dp0'
-Check ($launcher -match 'src\\bof\.ps1') 'Launcher.bat calls src\bof.ps1' 'no bof.ps1 call'
+Check ($launcher -match '%~dp0') 'Brave.bat derives its path from %~dp0' 'no %~dp0'
+Check ($launcher -match 'src\\bof\.ps1') 'Brave.bat calls src\bof.ps1' 'no bof.ps1 call'
 
 foreach ($name in $expectedTools) {
     $text = Get-RawText (Join-Path (Join-Path $root 'tools') $name)

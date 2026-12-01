@@ -113,11 +113,11 @@ jobs:
           $relDir = "BraveOriginFree-v$v"
           New-Item -ItemType Directory -Path $relDir -Force | Out-Null
 
-          # Every launcher/updater script a user needs. Launcher.bat is the
+          # Every launcher/updater script a user needs. Brave.bat is the
           # only launcher; run.bat / Launch.bat ship as compatibility shims.
           # Keep the package root readable: one launcher, one shortcut slot,
           # and the folders. Everything else is maintenance and lives in tools\.
-          $files = @('Launcher.bat','README.md','LICENSE','CHANGELOG.md')
+          $files = @('Brave.bat','README.md','LICENSE','CHANGELOG.md')
           foreach ($f in $files) { if (Test-Path $f) { Copy-Item $f -Destination $relDir -Force } }
           Copy-Item config, profile, src, tools, bin -Destination $relDir -Recurse -Force
 
@@ -164,7 +164,7 @@ jobs:
 
           # Sanity check: every script must resolve its own paths. A missing
           # src\common.ps1 in the package is the #1 portable-install breakage.
-          foreach ($req in @('Launcher.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json',
+          foreach ($req in @('Brave.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json',
                             'tools\install.bat','tools\CheckUpdate.bat','tools\Policies.bat',
                             'bin\brave.exe','bin\version.dll','bin\chrome++.ini',
                             'data\Local State','data\master_preferences')) {
@@ -199,10 +199,10 @@ jobs:
 
             1. Download the ZIP
             2. Extract anywhere (other drive / USB stick / other PC is fine)
-            3. Run install.bat (first time) or Launcher.bat (any time)
+            3. Run install.bat (first time) or Brave.bat (any time)
 
             Single launcher: `run.bat` and `Launch.bat` were merged into
-            `Launcher.bat`; both old names still forward to it.
+            `Brave.bat`; both old names still forward to it.
 
             Updating later: run CheckUpdate.bat and it installs the newest build.
             Shields lists missing: run FixShields.bat and pick 3.

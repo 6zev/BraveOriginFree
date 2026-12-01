@@ -11,7 +11,7 @@
   of a property that does not exist yet into a terminating error. Local State
   and Preferences are written by Brave with a variable key set, so "the key is
   missing" is the normal case - and a direct $obj.a.b.c read therefore kills
-  the launcher silently (Launcher.bat runs bof.ps1 with -Quiet, so the browser
+  the launcher silently (Brave.bat runs bof.ps1 with -Quiet, so the browser
   simply never starts).
 
   Every fixture below is a Local State shape Brave can actually leave behind.

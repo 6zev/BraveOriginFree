@@ -3,7 +3,7 @@
   BraveOriginFree - single PowerShell entry point used by every .bat.
 
 .DESCRIPTION
-  Launcher.bat, install.bat, Policies.bat, FixShields.bat and CheckUpdate.bat
+  Brave.bat, install.bat, Policies.bat, FixShields.bat and CheckUpdate.bat
   are thin wrappers: they download nothing, decide nothing and hold no path.
   They all call `powershell -File src\bof.ps1 -Action <name>` and this file
   asks src\common.ps1 for the layout.
@@ -67,8 +67,8 @@ function Show-BofBanner {
 
 function Show-BofHelp {
     Show-BofBanner 'Brave Origin Free'
-    Write-Host '  Launcher.bat            start the browser (the only entry point)'
-    Write-Host '  Launcher.bat --status   diagnostics: paths, activation, guard, policies'
+    Write-Host '  Brave.bat            start the browser (the only entry point)'
+    Write-Host '  Brave.bat --status   diagnostics: paths, activation, guard, policies'
     Write-Host ''
     Write-Host ' Maintenance (tools\)' -ForegroundColor DarkGray
     Write-Host '  tools\install.bat       first-time install (downloads official build)'
@@ -77,11 +77,11 @@ function Show-BofHelp {
     Write-Host '  tools\Policies.bat      settings policies (DSE / extensions / tabs)'
     Write-Host '  tools\MakeDefault.bat   register as default browser'
     Write-Host ''
-    Write-Host '  Launcher.bat --resetdiag    why "Brave reset these settings" happens'
-    Write-Host '  Launcher.bat --tamper       force that dialog (test the guard)'
-    Write-Host '  Launcher.bat --untamper     restore Preferences after --tamper'
-    Write-Host '  Launcher.bat --chromeplus   install Chrome++ (no console flash)'
-    Write-Host '  Launcher.bat --rebaseline   drop the pref-MAC baseline'
+    Write-Host '  Brave.bat --resetdiag    why "Brave reset these settings" happens'
+    Write-Host '  Brave.bat --tamper       force that dialog (test the guard)'
+    Write-Host '  Brave.bat --untamper     restore Preferences after --tamper'
+    Write-Host '  Brave.bat --chromeplus   install Chrome++ (no console flash)'
+    Write-Host '  Brave.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
 }
 
@@ -96,7 +96,7 @@ function Invoke-BofLaunch {
 
     # The reset guard is best effort: if seeding fails (locked/mangled
     # Local State, odd JSON) the browser must still start. A crash here is
-    # invisible in -Quiet mode and looks like "Launcher.bat does nothing".
+    # invisible in -Quiet mode and looks like "Brave.bat does nothing".
     try {
         if (-not $Quiet) {
             $report = Set-BofProfileSeed
@@ -155,7 +155,7 @@ function Show-BofStatus {
     Write-Host ' Loader' -ForegroundColor Cyan
     $cpState = Get-BofChromePlusState -RootDir $P.RootDir
     $byLoader = Test-BofPortableByLoader
-    Write-Host ("   Chrome++       {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Launcher.bat --chromeplus)' })) -ForegroundColor Gray
+    Write-Host ("   Chrome++       {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Brave.bat --chromeplus)' })) -ForegroundColor Gray
     Write-Host ("   profile owner  {0}" -f $(if ($byLoader) { 'chrome++.ini (data_dir/cache_dir)' } else { 'command line (--user-data-dir fallback)' })) -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Reset guard baseline' -ForegroundColor Cyan
@@ -282,7 +282,7 @@ function Show-BofResetDiag {
     if (-not $d.DisableMachineId) {
         Write-Host '   DisableMachineId is off: any folder move to another PC will reset the 5 tracked prefs.' -ForegroundColor Yellow
     }
-    Write-Host '   Reproduce on demand: Launcher.bat --tamper   (undo: --untamper)' -ForegroundColor Gray
+    Write-Host '   Reproduce on demand: Brave.bat --tamper   (undo: --untamper)' -ForegroundColor Gray
     Write-Host ''
 }
 
@@ -299,14 +299,14 @@ function Invoke-BofTamper {
 
     if ($Restore) {
         Write-Host '[O] Preferences restored from Preferences.bof-tamper-backup.' -ForegroundColor Green
-        Write-Host '    Start Launcher.bat: no reset should be reported.' -ForegroundColor Gray
+        Write-Host '    Start Brave.bat: no reset should be reported.' -ForegroundColor Gray
     } else {
         Write-Host ("[O] Tampered: {0}" -f $result) -ForegroundColor Green
         Write-Host '    Backup: Preferences.bof-tamper-backup' -ForegroundColor Gray
         Write-Host ''
-        Write-Host '    Now start Launcher.bat. Chromium sees the MACs no longer match, resets' -ForegroundColor Gray
+        Write-Host '    Now start Brave.bat. Chromium sees the MACs no longer match, resets' -ForegroundColor Gray
         Write-Host '    those settings and Brave shows the dialog. Check with --resetdiag.' -ForegroundColor Gray
-        Write-Host '    Undo: Launcher.bat --untamper' -ForegroundColor Gray
+        Write-Host '    Undo: Brave.bat --untamper' -ForegroundColor Gray
     }
     Write-Host ''
     return 0
@@ -342,7 +342,7 @@ function Invoke-BofPackageLoader {
       Used by the release workflow. Writes the loader + an ini whose
       command_line is the loader form of Get-BofFlags, so double-clicking
       bin\brave.exe (no .bat at all) starts the browser with the same switches
-      as Launcher.bat and reads the profile shipped in data\.
+      as Brave.bat and reads the profile shipped in data\.
     #>
     param([switch]$SkipDownload)
 
