@@ -957,10 +957,18 @@ function Test-BofDpapiBlob {
     if (Test-Path Variable:\IsWindows) { $onWindows = [bool]$IsWindows }
     if (-not $onWindows) { return 'skipped (not Windows)' }
 
-    try {
-        Add-Type -AssemblyName System.Security -ErrorAction Stop
-    } catch {
-        return 'skipped (no System.Security)'
+    # The type lives in System.Security on Windows PowerShell 5.1 and in
+    # System.Security.Cryptography.ProtectedData on PowerShell 7 - load
+    # whichever exists instead of guessing one assembly name.
+    $typeName = 'System.Security.Cryptography.ProtectedData'
+    if ($null -eq ([System.Management.Automation.PSTypeName]$typeName).Type) {
+        foreach ($assembly in @('System.Security', 'System.Security.Cryptography.ProtectedData')) {
+            try { Add-Type -AssemblyName $assembly -ErrorAction Stop } catch { }
+            if ($null -ne ([System.Management.Automation.PSTypeName]$typeName).Type) { break }
+        }
+    }
+    if ($null -eq ([System.Management.Automation.PSTypeName]$typeName).Type) {
+        return 'skipped (no DPAPI assembly)'
     }
     if ($null -eq $Blob -or $Blob.Length -eq 0) { return 'empty' }
     try {

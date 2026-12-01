@@ -134,9 +134,21 @@ try {
     # ---- 7. cookie-key vault (A -> B -> A) -------------------------------
     $root = New-Fixture -PreferencesJson '{"extensions":{"settings":{}}}'
     $rootData = Join-Path $root 'data'
-    $keyA = 'RFBBUEkBAABLRVlfQQ=='
-    $keyB = 'RFBBUEkBAABLRVlfQg=='
     $localStatePath = Join-Path $rootData 'Local State'
+
+    # A key DPAPI can really open on this machine, when DPAPI exists here.
+    # (CI is Windows; the dev box is Linux, where the probe answers "skipped".)
+    $realDpapiKey = $null
+    try {
+        $blob = [System.Security.Cryptography.ProtectedData]::Protect(
+            [byte[]](1, 2, 3, 4), $null,
+            [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $realDpapiKey = [System.Convert]::ToBase64String(
+            [byte[]](0x44, 0x50, 0x41, 0x50, 0x49) + $blob)
+    } catch { $realDpapiKey = $null }
+
+    $keyA = if ($realDpapiKey) { $realDpapiKey } else { 'RFBBUEkBAABLRVlfQQ==' }
+
     [System.IO.File]::WriteAllText($localStatePath, ('{"os_crypt":{"encrypted_key":"' + $keyA + '"}}'),
         (New-Object System.Text.UTF8Encoding($false)))
 
@@ -146,19 +158,31 @@ try {
     $again = Save-BofCryptKeyVault -RootDir $root
     Check ($again -eq $saved) 'first-seen key wins (no overwrite)' 'vault replaced'
 
-    # another PC overwrites the key in Local State
-    [System.IO.File]::WriteAllText($localStatePath, ('{"os_crypt":{"encrypted_key":"' + $keyB + '"}}'),
+    if ($realDpapiKey) {
+        # On Windows a DPAPI blob that this account cannot open must never be
+        # stored: it belongs to another PC.
+        $foreign = [System.Convert]::ToBase64String(
+            [byte[]](0x44, 0x50, 0x41, 0x50, 0x49, 0x01, 0x02, 0x03, 0x04, 0x05))
+        $rootForeign = New-Fixture -PreferencesJson '{}'
+        [System.IO.File]::WriteAllText((Join-Path (Join-Path $rootForeign 'data') 'Local State'),
+            ('{"os_crypt":{"encrypted_key":"' + $foreign + '"}}'),
+            (New-Object System.Text.UTF8Encoding($false)))
+        Check ($null -eq (Save-BofCryptKeyVault -RootDir $rootForeign)) 'vault refuses a key it cannot decrypt' 'stored a foreign key'
+    }
+
+    # Another PC replaced the key with something unusable here.
+    [System.IO.File]::WriteAllText($localStatePath, '{"os_crypt":{"encrypted_key":"bof-not-a-key"}}',
         (New-Object System.Text.UTF8Encoding($false)))
-    $r1 = Restore-BofCryptKeyForMachine -RootDir $root
-    Check ($r1 -eq 'unknown-platform' -or $r1 -eq 'restored') 'restore refuses to guess off-Windows' ('got ' + $r1)
-
     $r2 = Restore-BofCryptKeyForMachine -RootDir $root -Force
-    Check ($r2 -eq 'restored') 'forced restore put this machine''s key back' ('got ' + $r2)
+    Check ($r2 -eq 'restored') 'forced restore put this machine''s key back' ('got ' + $r2 )
     $back = Read-BofJson -Path $localStatePath
-    Check ((Get-BofJsonPath -InputObject $back -Path 'os_crypt.encrypted_key') -eq $keyA) 'Local State carries key A again' 'wrong key'
+    Check ((Get-BofJsonPath -InputObject $back -Path 'os_crypt.encrypted_key') -eq $keyA) 'Local State carries the machine key again' 'wrong key'
     Check (Test-Path -LiteralPath (Join-Path $rootData 'Local State.bof-crypt-backup')) 'restore kept a Local State backup' 'no backup'
-
     Check ((Restore-BofCryptKeyForMachine -RootDir $root -Force) -eq 'unchanged') 'second restore is a no-op' 'not idempotent'
+
+    # No vault for this machine -> nothing to restore.
+    $rootNoVault = New-Fixture -PreferencesJson '{}'
+    Check ((Restore-BofCryptKeyForMachine -RootDir $rootNoVault -Force) -eq 'no-vault') 'no vault -> no-vault' 'acted without a vault'
 
     # ---- 8. extension registry heal --------------------------------------
     $prof = Join-Path $rootData 'Default'
