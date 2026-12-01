@@ -22,6 +22,8 @@
   "DisableMachineId": true,
   "DisableTamperedDseReset": true,
   "RebaselineOnMachineChange": false,
+  "KeepCookieKeyPerMachine": true,
+  "KeepExtensionBackup": true,
   "DisableEncryptionWin": false,
 
   "ExtraFlags": []

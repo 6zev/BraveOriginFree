@@ -5,13 +5,16 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Added
+- **Per-machine cookie-key vault: A -> B -> A keeps the cookies of A.** `Local State` -> `os_crypt.encrypted_key` is DPAPI-sealed for one Windows user + machine; Brave replaces it on the second PC and the original is gone, so coming back to the first PC logged every account out again. `data\.bof-vault\<machine>\os_crypt.json` now keeps the first key seen on each machine, and the launcher restores it **before** Brave starts when the key in `Local State` cannot be decrypted here (`Local State.bof-crypt-backup` is kept). Config: `KeepCookieKeyPerMachine` (default true).
+- **Per-machine extension registry snapshot.** Brave unloads extensions whose `Preferences` -> `extensions.settings` entry disappeared even when `Extensions\<id>` is still on disk, with no reset popup involved. The registry is snapshotted per machine and missing entries are merged back only for ids whose folder exists (`Preferences.bof-ext-backup`). Config: `KeepExtensionBackup` (default true).
+- `--resetdiag` now reports the vault (saved vs current cookie-key hash, whether this PC can use it, extension snapshot) and compares extensions on disk vs registered.
 - **`Launcher.bat --resetdiag` / `--tamper` / `--untamper` / `--rebaseline`** — the "Brave reset these settings" popup is now inspectable and reproducible.
   - `--resetdiag` prints the profile paths, `prefs.tracked_preferences_reset` + `prefs.preference_reset_time` (with the friendly name of every reset pref), the current value of the five tracked prefs, which switches the next launch will use, and whether the cookie key in `Local State` still decrypts **on this machine**.
   - `--tamper` edits `browser.show_home_button`, `homepage` and `pinned_tabs` the way a foreign program would (backup: `Preferences.bof-tamper-backup`), so the dialog appears on the next launch — that is the regression test for the guard itself. `--untamper` restores it byte for byte.
   - `--rebaseline` deletes `Secure Preferences` so Chromium re-stamps the pref MACs from the current values instead of resetting them (backup kept).
 - `--disable-machine-id` is now part of the standard flag set, and `ResetTamperedDefaultSearchEngine` is appended to the single `--disable-features=` line.
 - `data\.bof-machine` records the PC + Windows account; `config\defaults.json` gained `DisableMachineId`, `DisableTamperedDseReset`, `RebaselineOnMachineChange` and `DisableEncryptionWin`.
-- `tools/test-resetdiag.ps1`: 29 fixtures over the new code (missing/empty/realistic `Preferences`, array-preserving reads, tamper→restore byte equality, re-baseline, machine fingerprint, cookie-key probe). CI runs it before packaging.
+- `tools/test-resetdiag.ps1`: 42 fixtures over the new code (missing/empty/realistic `Preferences`, array-preserving reads, tamper→restore byte equality, re-baseline, machine fingerprint, cookie-key probe). CI runs it before packaging.
 
 ### Fixed
 - `ProfileDir` pointed at `data\User Data`, but `--user-data-dir` is `data\` so Chromium keeps the profile in `data\Default`. The reset guard therefore believed the profile was new on every launch and re-seeded `master_preferences` / `First Run` each time.

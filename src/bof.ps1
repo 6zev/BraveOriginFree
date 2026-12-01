@@ -224,12 +224,41 @@ function Show-BofResetDiag {
     Write-Host ("   cookie DB              {0}" -f $(if ($ck.CookieDbExists) { ('{0:N0} bytes, {1:yyyy-MM-dd HH:mm}' -f $ck.CookieDbBytes, $ck.CookieDbTime) } else { 'missing' })) -ForegroundColor Gray
 
     Write-Host ''
+    Write-Host ' Per-machine vault (data\.bof-vault\<machine>\)' -ForegroundColor Cyan
+    $vaultDir = Get-BofVaultDir -RootDir $P.RootDir
+    $vaultKeyFile = Join-Path $vaultDir 'os_crypt.json'
+    $vaultExtFile = Join-Path $vaultDir 'extensions.json'
+    $savedKeyHash = ''
+    if (Test-Path -LiteralPath $vaultKeyFile) {
+        $savedKeyHash = Get-BofStringHash ([string](Get-BofProp -InputObject (Read-BofJson -Path $vaultKeyFile) -Name 'encrypted_key'))
+    }
+    $currentKeyHash = Get-BofStringHash ([string](Get-BofProp -InputObject (Get-BofJsonPath -InputObject (Read-BofJson -Path $ck.LocalState) -Path 'os_crypt' -Default $null) -Name 'encrypted_key'))
+    Write-Host ("   cookie key saved   {0}" -f $(if ($savedKeyHash) { $savedKeyHash } else { 'not saved yet for this PC' })) -ForegroundColor Gray
+    Write-Host ("   cookie key now     {0}" -f $(if ($currentKeyHash) { $currentKeyHash } else { 'none in Local State' })) -ForegroundColor Gray
+    Write-Host ("   this PC can use it {0}" -f $ck.KeyState) -ForegroundColor Gray
+    Write-Host ("   extension snapshot {0}" -f $(if (Test-Path -LiteralPath $vaultExtFile) { 'present' } else { 'not saved yet' })) -ForegroundColor Gray
+
+    $ex = Get-BofExtensionState -RootDir $P.RootDir
+    Write-Host ("   extensions on disk {0}  registered {1}" -f $ex.OnDiskCount, $ex.RegisteredCount) -ForegroundColor $(if ($ex.OnDiskCount -gt $ex.RegisteredCount) { 'Yellow' } else { 'Gray' })
+    if (@($ex.RegisteredMissing).Count -gt 0) {
+        Write-Host ("   registered but missing on disk: {0}" -f (@($ex.RegisteredMissing) -join ', ')) -ForegroundColor Yellow
+    }
+
+    Write-Host ''
     Write-Host ' What to do' -ForegroundColor Cyan
     if ($ck.KeyState -eq 'NOT decryptable') {
         Write-Host '   The cookie key in Local State was sealed by another Windows account or PC.' -ForegroundColor Yellow
         Write-Host '   Brave cannot read it, so it drops every cookie on the next start: that is' -ForegroundColor Yellow
         Write-Host '   exactly why all accounts are logged out. Nothing can decrypt it here -' -ForegroundColor Yellow
         Write-Host '   log in once on this machine and keep this folder on this machine from then on.' -ForegroundColor Yellow
+    }
+    if ($ck.KeyState -eq 'decryptable' -and $savedKeyHash -and $currentKeyHash -ne $savedKeyHash) {
+        Write-Host '   Another PC wrote its cookie key into Local State. The vault kept yours,' -ForegroundColor Yellow
+        Write-Host '   so the next launch restores it and this PC''s cookies decrypt again.' -ForegroundColor Yellow
+    }
+    if ($ex.OnDiskCount -gt $ex.RegisteredCount) {
+        Write-Host ('   {0} extension folder(s) on disk are not registered - Brave will drop them.' -f ($ex.OnDiskCount - $ex.RegisteredCount)) -ForegroundColor Yellow
+        Write-Host '   The next launch re-registers them from this PC''s snapshot (KeepExtensionBackup).' -ForegroundColor Yellow
     }
     if (@($st.ResetList).Count -gt 0) {
         Write-Host '   A dialog will show until the recorded reset is 5 days old or one of the' -ForegroundColor Gray

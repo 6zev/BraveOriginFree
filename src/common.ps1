@@ -322,6 +322,16 @@ function Get-BofDefaults {
         # baseline (secure preferences) so nothing looks tampered. Off by
         # default: it also drops the anti-hijack baseline.
         RebaselineOnMachineChange     = $false
+        # Keep the cookie key of EVERY machine this folder has visited. Brave
+        # replaces os_crypt.encrypted_key as soon as it starts on a machine
+        # that cannot decrypt it, and the old key is then gone forever - that
+        # is why cookies / logins die when you come back to the first PC.
+        # With this on, the key of the current machine is restored before
+        # Brave starts, so the cookies encrypted on this PC decrypt again.
+        KeepCookieKeyPerMachine       = $true
+        # Snapshot the extension registry per machine and re-register entries
+        # whose Extensions\<id> directory still exists when Brave wipes them.
+        KeepExtensionBackup           = $true
     }
 
     if ($d) {
@@ -640,6 +650,8 @@ function Set-BofProfileSeed {
         PathChanged    = $false
         MachineChanged = $false
         Rebaselined    = $false
+        CookieKey      = ''
+        Extensions     = ''
         Seeded         = $false
         ActivationOk   = $false
         MasterPrefs    = $null
@@ -700,6 +712,23 @@ function Set-BofProfileSeed {
 
     Set-BofPathRecord -RootDir $p.RootDir
     Set-BofMachineRecord -RootDir $p.RootDir
+
+    # Per-machine cookie key: restore before Brave starts, remember first-seen
+    # key after. Without this a round trip A -> B -> A comes back with B's key
+    # in Local State and every cookie encrypted on A is unreadable.
+    if ($d.KeepCookieKeyPerMachine) {
+        $report.CookieKey = Restore-BofCryptKeyForMachine -RootDir $p.RootDir -Quiet:$Quiet
+        $null = Save-BofCryptKeyVault -RootDir $p.RootDir
+    }
+
+    # Extension registry: heal before Brave uninstalls what it cannot match.
+    if ($d.KeepExtensionBackup) {
+        $report.Extensions = Repair-BofExtensionRegistry -RootDir $p.RootDir
+        if ($report.Extensions -eq 'healed' -and -not $Quiet) {
+            Write-Host '[O] Re-registered extensions that were dropped from the profile.' -ForegroundColor Green
+        }
+        $null = Save-BofExtensionSnapshot -RootDir $p.RootDir
+    }
 
     # Keep the cookie-state flag consistent with --no-protocol-handler-intent.
     $las = Read-BofJson -Path $p.LocalState
@@ -995,6 +1024,247 @@ function Get-BofCookieCryptoState {
         CookieDbBytes  = $bytesOnDisk
         CookieDbTime   = $lastWrite
     }
+}
+
+function Get-BofStringHash {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text)) |
+             ForEach-Object { $_.ToString('x2') }) -join ''
+    return $hash.Substring(0, 16)
+}
+
+function Test-BofCryptKeyDecryptable {
+    <#
+      'decryptable' / 'NOT decryptable' / 'unrecognised' / 'empty' / 'skipped'
+      for a base64 value straight out of Local State -> os_crypt.encrypted_key
+      ("DPAPI" prefix + ProtectedData blob).
+    #>
+    param([string]$Base64)
+
+    if ([string]::IsNullOrEmpty($Base64)) { return 'empty' }
+    try {
+        $bytes = [System.Convert]::FromBase64String($Base64)
+    } catch {
+        return 'invalid base64'
+    }
+    if ($bytes.Length -le 5 -or
+        [System.Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne 'DPAPI') {
+        return 'unrecognised'
+    }
+    $payload = New-Object byte[] ($bytes.Length - 5)
+    [System.Array]::Copy($bytes, 5, $payload, 0, $payload.Length)
+    return (Test-BofDpapiBlob -Blob $payload)
+}
+
+function Get-BofVaultDir {
+    <#
+      data\.bof-vault\<machine-hash>\ - per-machine state that must never be
+      overwritten by another PC.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $fp = Get-BofMachineFingerprint -RootDir $p.RootDir
+    return (Join-Path (Join-Path $p.DataDir '.bof-vault') $fp.Hash)
+}
+
+function Save-BofCryptKeyVault {
+    <#
+      First-seen wins: the key a machine had the FIRST time this folder was
+      opened there is the one its cookies were encrypted with. Never replace an
+      existing entry with whatever Brave wrote later (that is the ratchet that
+      destroys the cookies of the other machine).
+    #>
+    param([string]$RootDir, [switch]$Force)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $state = Read-BofJson -Path $p.LocalState
+    $osCrypt = Get-BofJsonPath -InputObject $state -Path 'os_crypt' -Default $null
+    $encKey = Get-BofProp -InputObject $osCrypt -Name 'encrypted_key'
+    if (-not $encKey) { return $null }
+
+    # A key written by another PC is not this machine's key: storing it would
+    # make the vault useless for the machine that owns the cookies.
+    if ((Test-BofCryptKeyDecryptable -Base64 ([string]$encKey)) -eq 'NOT decryptable') { return $null }
+
+    $dir = Get-BofVaultDir -RootDir $p.RootDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $file = Join-Path $dir 'os_crypt.json'
+    if ((Test-Path -LiteralPath $file) -and -not $Force) { return $file }
+
+    $data = [pscustomobject]@{
+        encrypted_key         = [string]$encKey
+        app_bound_encrypted_key = [string](Get-BofProp -InputObject $osCrypt -Name 'app_bound_encrypted_key')
+        machine               = (Get-BofMachineFingerprint -RootDir $p.RootDir).Stamp
+        saved_at              = (Get-Date).ToString('o')
+    }
+    Write-BofJsonFile -Path $file -Data $data -Depth 5
+    return $file
+}
+
+function Restore-BofCryptKeyForMachine {
+    <#
+      Called before Brave starts. If the key now in Local State cannot be
+      decrypted on THIS machine (it was written by another PC) and this machine
+      has a saved key, put the saved key back. Cookies encrypted on this PC
+      become readable again; cookies written on the other PC stay lost (their
+      key is not ours), which is unavoidable.
+    #>
+    param([string]$RootDir, [switch]$Quiet, [switch]$Force)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $file = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'os_crypt.json'
+    if (-not (Test-Path -LiteralPath $file)) { return 'no-vault' }
+
+    $vault = Read-BofJson -Path $file
+    $savedKey = Get-BofProp -InputObject $vault -Name 'encrypted_key'
+    if (-not $savedKey) { return 'no-vault' }
+
+    $state = Read-BofJson -Path $p.LocalState
+    if (-not (Test-BofObject $state)) { return 'no-local-state' }
+
+    $osCrypt = Get-BofJsonPath -InputObject $state -Path 'os_crypt' -Default $null
+    if (-not (Test-BofObject $osCrypt)) {
+        $osCrypt = [pscustomobject]@{}
+        $null = Set-BofJsonPath -InputObject $state -Path 'os_crypt' -Value $osCrypt
+    }
+
+    $currentKey = Get-BofProp -InputObject $osCrypt -Name 'encrypted_key'
+    if ($currentKey -eq $savedKey) { return 'unchanged' }
+
+    $currentState = Test-BofCryptKeyDecryptable -Base64 ([string]$currentKey)
+    if ($currentState -eq 'decryptable') { return 'current-ok' }
+    # Off Windows the probe cannot answer; --resetdiag and -Force are the only
+    # ways to act there (tests use -Force).
+    if ($currentState -eq 'skipped (not Windows)' -and -not $Force) { return 'unknown-platform' }
+
+    $backup = Join-Path $p.DataDir 'Local State.bof-crypt-backup'
+    if (-not (Test-Path -LiteralPath $backup)) {
+        Copy-Item -LiteralPath $p.LocalState -Destination $backup -Force
+    }
+
+    $null = Set-BofProp -InputObject $osCrypt -Name 'encrypted_key' -Value ([string]$savedKey)
+    $savedApp = Get-BofProp -InputObject $vault -Name 'app_bound_encrypted_key'
+    if ($savedApp) {
+        $null = Set-BofProp -InputObject $osCrypt -Name 'app_bound_encrypted_key' -Value ([string]$savedApp)
+    }
+    Write-BofJsonFile -Path $p.LocalState -Data $state -Depth 40
+
+    if (-not $Quiet) {
+        Write-Host '[~] Restored this machine''s cookie key (the profile carried another PC''s key).' -ForegroundColor Yellow
+    }
+    return 'restored'
+}
+
+function Get-BofExtensionState {
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $prefs = Read-BofJson -Path $p.Preferences
+    $settings = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
+
+    $registered = @()
+    if (Test-BofObject $settings) {
+        foreach ($prop in @($settings.PSObject.Properties)) { $registered += [string]$prop.Name }
+    }
+
+    $extRoot = Join-Path $p.ProfileDir 'Extensions'
+    $onDisk = @()
+    if (Test-Path -LiteralPath $extRoot) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $extRoot -Directory -ErrorAction SilentlyContinue)) {
+            $onDisk += $dir.Name
+        }
+    }
+
+    $missingOnDisk = @($registered | Where-Object { $onDisk -notcontains $_ })
+
+    return [pscustomobject]@{
+        ExtensionsDir      = $extRoot
+        OnDisk             = $onDisk
+        OnDiskCount        = @($onDisk).Count
+        RegisteredCount    = @($registered).Count
+        RegisteredMissing  = $missingOnDisk
+    }
+}
+
+function Save-BofExtensionSnapshot {
+    <#
+      Per-machine copy of Preferences -> extensions.settings. Nothing is
+      restored from it unless Brave wipes the registry while the extension
+      directories are still on disk.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $prefs = Read-BofJson -Path $p.Preferences
+    $settings = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
+    if (-not (Test-BofObject $settings)) { return $null }
+    $count = @($settings.PSObject.Properties).Count
+    if ($count -eq 0) { return $null }
+
+    $dir = Get-BofVaultDir -RootDir $p.RootDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $file = Join-Path $dir 'extensions.json'
+    Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
+        count    = $count
+        settings = $settings
+        saved_at = (Get-Date).ToString('o')
+    }) -Depth 60
+    return $file
+}
+
+function Repair-BofExtensionRegistry {
+    <#
+      'no-snapshot' / 'no-profile' / 'ok' / 'nothing-on-disk' / 'healed'
+
+      Brave drops an extension when it cannot find its registration, and a
+      profile that moved between PCs can end up with an empty
+      extensions.settings while data\Default\Extensions\<id> is still there.
+      This merges the missing entries back from this machine's snapshot - only
+      for ids whose directory exists, never overwriting a live entry.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $file = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
+    if (-not (Test-Path -LiteralPath $file)) { return 'no-snapshot' }
+
+    $snap = Read-BofJson -Path $file
+    $snapSettings = Get-BofProp -InputObject $snap -Name 'settings'
+    if (-not (Test-BofObject $snapSettings)) { return 'no-snapshot' }
+    $snapCount = @($snapSettings.PSObject.Properties).Count
+    if ($snapCount -eq 0) { return 'no-snapshot' }
+
+    $prefs = Read-BofJson -Path $p.Preferences
+    if (-not (Test-BofObject $prefs)) { return 'no-profile' }
+
+    $extRoot = Join-Path $p.ProfileDir 'Extensions'
+    $restored = 0
+
+    $current = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
+    if (-not (Test-BofObject $current)) {
+        $current = [pscustomobject]@{}
+        $null = Set-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Value $current
+    }
+
+    foreach ($prop in @($snapSettings.PSObject.Properties)) {
+        $id = [string]$prop.Name
+        if (Test-BofObject (Get-BofProp -InputObject $current -Name $id)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $extRoot $id))) { continue }
+        $null = Set-BofProp -InputObject $current -Name $id -Value $prop.Value
+        $restored++
+    }
+
+    if ($restored -eq 0) { return 'ok' }
+
+    $backup = "$($p.Preferences).bof-ext-backup"
+    if (-not (Test-Path -LiteralPath $backup)) {
+        Copy-Item -LiteralPath $p.Preferences -Destination $backup -Force
+    }
+    Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+    return 'healed'
 }
 
 function Invoke-BofTamperTrackedPrefs {

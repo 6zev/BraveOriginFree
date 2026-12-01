@@ -196,6 +196,54 @@ that honour it and is off by default. Practical options: keep the folder on one 
 re-login once on the machine you use and carry on from there (`Brave Sync` / exported passwords
 cover the rest).
 
+### A -> B is fine, but B -> A loses extensions and cookies (no popup)
+
+That asymmetry is a one-way ratchet inside Chromium, not a bug in the guard:
+
+1. `Local State` -> `os_crypt.encrypted_key` is sealed with DPAPI for **one**
+   Windows user + machine. On the second PC Brave cannot open it, so it
+   **replaces** the key with one for that PC. The original key is gone, and when
+   you come back to the first PC none of your cookies decrypt any more - all
+   accounts are logged out again. That is why A -> B looks fine (B still had a
+   usable key) and B -> A does not.
+2. Extensions live in `data\Default\Extensions\<id>` **and** in
+   `Preferences` -> `extensions.settings`. When the registry part is dropped,
+   Brave unloads the extension even though its files are still on disk, and no
+   reset popup is involved because nothing was "reset from outside".
+
+Both are now handled per machine:
+
+```
+data\.bof-vault\<pc+account hash>\os_crypt.json     # that PC's cookie key
+data\.bof-vault\<pc+account hash>\extensions.json   # that PC's extension registry
+```
+
+* Before Brave starts, the launcher checks the key in `Local State`. If it
+  cannot be decrypted here (another PC wrote it) and this PC has a saved key,
+  the saved key is put back - the cookies encrypted here decrypt again. Cookies
+  written on the *other* PC stay lost: their key is not ours, nothing can
+  change that. The first key seen per machine is never overwritten, and a
+  `Local State.bof-crypt-backup` copy is kept.
+* The extension registry is snapshotted per machine; if Brave drops entries
+  while `Extensions\<id>` still exists, they are merged back on the next launch
+  (`Preferences.bof-ext-backup` keeps the pre-heal file).
+
+Both are on by default (`KeepCookieKeyPerMachine`, `KeepExtensionBackup`) and
+both are reported by `Launcher.bat --resetdiag`:
+
+```
+ Per-machine vault (data\.bof-vault\<machine>\)
+   cookie key saved   acccd3729a324130
+   cookie key now     9911c0a1...        <- differs = another PC wrote it
+   this PC can use it decryptable
+   extension snapshot present
+   extensions on disk 3  registered 2
+```
+
+> The snapshot starts the first time a machine launches this folder. An
+> extension that was already dropped before that cannot be re-registered from a
+> snapshot - install it once more, and it will survive the next round trip.
+
 ### Why were the Shields filter lists disappearing?
 
 The default Shields lists (EasyList, Brave Default Adblock Filters, …) are **not shipped inside** the portable zip. Brave downloads them through its component updater ("Ad Block Updater", served from `adblock-data.s3.brave.com`) and caches them in the profile.

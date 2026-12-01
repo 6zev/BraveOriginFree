@@ -131,6 +131,66 @@ try {
     Check ($ck.EncryptedKey) 'encrypted_key detected' 'not detected'
     Check ($ck.AppBoundKey) 'app_bound key detected' 'not detected'
     Check ($ck.KeyState -ne 'none') 'key state probed (not "none")' ('got ' + $ck.KeyState)
+    # ---- 7. cookie-key vault (A -> B -> A) -------------------------------
+    $root = New-Fixture -PreferencesJson '{"extensions":{"settings":{}}}'
+    $rootData = Join-Path $root 'data'
+    $keyA = 'RFBBUEkBAABLRVlfQQ=='
+    $keyB = 'RFBBUEkBAABLRVlfQg=='
+    $localStatePath = Join-Path $rootData 'Local State'
+    [System.IO.File]::WriteAllText($localStatePath, ('{"os_crypt":{"encrypted_key":"' + $keyA + '"}}'),
+        (New-Object System.Text.UTF8Encoding($false)))
+
+    $saved = Save-BofCryptKeyVault -RootDir $root
+    Check ($null -ne $saved -and (Test-Path -LiteralPath $saved)) 'vault saved this machine''s key' 'no vault file'
+
+    $again = Save-BofCryptKeyVault -RootDir $root
+    Check ($again -eq $saved) 'first-seen key wins (no overwrite)' 'vault replaced'
+
+    # another PC overwrites the key in Local State
+    [System.IO.File]::WriteAllText($localStatePath, ('{"os_crypt":{"encrypted_key":"' + $keyB + '"}}'),
+        (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Restore-BofCryptKeyForMachine -RootDir $root
+    Check ($r1 -eq 'unknown-platform' -or $r1 -eq 'restored') 'restore refuses to guess off-Windows' ('got ' + $r1)
+
+    $r2 = Restore-BofCryptKeyForMachine -RootDir $root -Force
+    Check ($r2 -eq 'restored') 'forced restore put this machine''s key back' ('got ' + $r2)
+    $back = Read-BofJson -Path $localStatePath
+    Check ((Get-BofJsonPath -InputObject $back -Path 'os_crypt.encrypted_key') -eq $keyA) 'Local State carries key A again' 'wrong key'
+    Check (Test-Path -LiteralPath (Join-Path $rootData 'Local State.bof-crypt-backup')) 'restore kept a Local State backup' 'no backup'
+
+    Check ((Restore-BofCryptKeyForMachine -RootDir $root -Force) -eq 'unchanged') 'second restore is a no-op' 'not idempotent'
+
+    # ---- 8. extension registry heal --------------------------------------
+    $prof = Join-Path $rootData 'Default'
+    $extRoot = Join-Path $prof 'Extensions'
+    foreach ($id in @('aaa', 'bbb')) { New-Item -ItemType Directory -Path (Join-Path $extRoot $id) -Force | Out-Null }
+    $withExt = '{"extensions":{"settings":{"aaa":{"state":1},"bbb":{"state":1}}}}'
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), $withExt,
+        (New-Object System.Text.UTF8Encoding($false)))
+
+    $snap = Save-BofExtensionSnapshot -RootDir $root
+    Check ($null -ne $snap -and (Test-Path -LiteralPath $snap)) 'extension snapshot saved' 'no snapshot'
+
+    # Brave drops the registry while the folders are still there
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{}}}',
+        (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Repair-BofExtensionRegistry -RootDir $root) -eq 'healed') 'wiped registry healed from snapshot' 'not healed'
+    $healed = Read-BofJson -Path (Join-Path $prof 'Preferences')
+    $healedSettings = Get-BofJsonPath -InputObject $healed -Path 'extensions.settings'
+    Check (@($healedSettings.PSObject.Properties).Count -eq 2) 'both extensions registered again' ('got ' + @($healedSettings.PSObject.Properties).Count)
+
+    # folders gone -> nothing may be re-registered
+    Remove-Item -LiteralPath $extRoot -Recurse -Force
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{}}}',
+        (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Repair-BofExtensionRegistry -RootDir $root) -eq 'ok') 'no folders -> refuses to fake extensions' 'healed anyway'
+
+    # ---- 9. extension state reporting ------------------------------------
+    New-Item -ItemType Directory -Path (Join-Path $extRoot 'ccc') -Force | Out-Null
+    $state = Get-BofExtensionState -RootDir $root
+    Check ($state.OnDiskCount -eq 1) 'extension state counts folders on disk' ('got ' + $state.OnDiskCount)
+    Check ($state.RegisteredCount -eq 0) 'extension state counts registrations' ('got ' + $state.RegisteredCount)
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
