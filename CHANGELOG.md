@@ -5,6 +5,13 @@ All notable changes to this project will be documented here.
 ## [Unreleased]
 
 ### Fixed
+- **Launcher crash: `The property 'show_home_button' cannot be found on this object.`** (seen on v1.102.49)
+  `src\common.ps1` runs under `Set-StrictMode -Version 2.0`, which turns every read of a property that does not exist yet into a terminating error — and `data\Local State` only gains `browser\show_home_button` once the browser has run. So the *second* launch through `Launcher.bat` / `Launch.bat` died inside `Set-BofProfileSeed` **before `brave.exe` started**, and in `-Quiet` mode it looked like "the launcher does nothing".
+  - New `Get-BofProp` / `Set-BofProp` / `Test-BofObject` helpers in `src\common.ps1`; every Local State read (`brave.origin.purchase_validated`, `browser.show_home_button`, `skus.state.67`, `protocol_handler`) goes through them. Missing key = "not set yet", never an exception.
+  - Same class fixed in `src\bypass.ps1`: `-Status` no longer walks `$state.brave.origin.purchase_validated` directly, and its foreign-profile merge now calls the shared `Set-BofActivationOnState` instead of keeping a second copy of the activation logic.
+  - `$LASTEXITCODE` is now read through `Get-BofExitCode`: the variable is only set after a native command, so `Launcher.bat` ended with `The variable '$LASTEXITCODE' cannot be retrieved…` and exit code 1 *after* the browser had already started.
+  - Launch is fail-soft: a seeding error prints a warning (or stays silent in `-Quiet`) and the browser still starts.
+  - A `data\Local State` that is not a JSON object (truncated write, top-level array) is re-seeded with the known-good payload instead of being merged into.
 - **"Brave reset these settings" (DSE / Extension(s) / Pinned tabs / Show home button)** on portable installs that moved to another drive, USB stick or PC.
   - `src/common.ps1` records a fingerprint of the folder path in `data\.bof-path`; a changed path re-seeds `data\master_preferences` and drops the `First Run` marker before the browser starts.
   - New `Policies.bat` / `src/policies.ps1` writes registry policy (`HKLM` or `HKCU`, `...\Policies\BraveSoftware\Brave`) for `DefaultSearchProvider*`, `HomepageLocation`, `HomepageIsNewTabPage`, `ShowHomeButton`, `RestoreOnStartupURLs`, `ExtensionInstallForcelist`. Policy values are authoritative, so Brave cannot "reset" them.
@@ -22,6 +29,7 @@ All notable changes to this project will be documented here.
 ### Added
 - `Launcher.bat --status`: one screen with paths, version, activation, reset-guard path state, Shields cache, active policies.
 - `tools/verify-ps1.ps1`: parse-checks every `.ps1` in the repo without executing it.
+- `tools/test-strictmode.ps1`: runs `Set-BofProfileSeed` against 11 real Local State shapes (missing key, empty object, `brave` without `origin`, `origin` without `purchase_validated`, `skus` without `state`, corrupted sku credential, non-object `browser`, truncated JSON, top-level array, no file at all) and fails if any of them throws or ends up not activated. The release workflow runs it before packaging.
 - `install.ps1 -Repair` to re-apply activation + guard on an existing install.
 
 ## [1.0.0] - 2024

@@ -57,7 +57,8 @@ if (-not $ProfilePath) {
 if ($Status) {
     $localState = Join-Path $ProfilePath 'Local State'
     $state = Read-BofJson -Path $localState
-    if ($state -and $state.brave -and $state.brave.origin -and $state.brave.origin.purchase_validated -eq $true) {
+    $origin = Get-BofProp -InputObject (Get-BofProp -InputObject $state -Name 'brave') -Name 'origin'
+    if ((Get-BofProp -InputObject $origin -Name 'purchase_validated') -eq $true) {
         Write-Host 'Status: ACTIVATED (purchase_validated = true)' -ForegroundColor Green
     } elseif ($state) {
         Write-Host 'Status: NOT ACTIVATED' -ForegroundColor Red
@@ -82,22 +83,17 @@ try {
     if ($ProfilePath -eq $P.DataDir) {
         Set-BofActivation -RootDir $P.RootDir | Out-Null
     } else {
-        # Foreign profile: patch its Local State in place with the same merge.
+        # Foreign profile: patch its Local State in place with the same merge
+        # the launcher uses (Set-BofActivationOnState). One implementation, so
+        # a StrictMode fix can never land in only one of the two paths.
         $localState = Join-Path $ProfilePath 'Local State'
         $state = Read-BofJson -Path $localState
-        if (-not $state) {
+        if (-not (Test-BofObject $state)) {
             $utf8 = New-Object System.Text.UTF8Encoding($false)
             [System.IO.File]::WriteAllText($localState, $script:BofActivationJson, $utf8)
         } else {
-            if (-not $state.PSObject.Properties['brave']) { $state | Add-Member -Name brave -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force }
-            if (-not $state.brave.PSObject.Properties['origin']) { $state.brave | Add-Member -Name origin -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force }
-            $state.brave.origin | Add-Member -Name purchase_validated -Value $true -MemberType NoteProperty -Force
-            if (-not $state.PSObject.Properties['skus']) { $state | Add-Member -Name skus -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force }
-            if (-not $state.skus.PSObject.Properties['state']) { $state.skus | Add-Member -Name state -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force }
-            if (-not $state.skus.state.PSObject.Properties['67']) {
-                $state.skus.state | Add-Member -Name '67' -Value '{"credentials":{"items":{"6":"7"}}}' -MemberType NoteProperty -Force
-            }
-            Write-BofJsonFile -Path $localState -Data $state -Depth 40
+            $result = Set-BofActivationOnState -State $state
+            Write-BofJsonFile -Path $localState -Data $result.State -Depth 40
         }
     }
     Write-Host 'Activation applied successfully.' -ForegroundColor Green

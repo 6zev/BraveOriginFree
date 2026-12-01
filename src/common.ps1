@@ -35,6 +35,7 @@ $script:BofDefaultPortableFlag = 'portable'
 # Activation payload written into <data>\Local State (same values Brave's
 # Linux build writes when the free option is chosen).
 $script:BofActivationJson = '{"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}}'
+$script:BofSkuCredential = '{"credentials":{"items":{"6":"7"}}}'
 
 # ---------------------------------------------------------------------------
 # Path resolution
@@ -105,9 +106,91 @@ function Read-BofJson {
     try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
 }
 
+# ---------------------------------------------------------------------------
+# StrictMode-safe JSON object access
+# ---------------------------------------------------------------------------
+# Set-StrictMode -Version 2.0 (top of this file) turns ANY read of a property
+# that does not exist yet into a terminating PropertyNotFoundException:
+#
+#   Launcher.bat ->
+#     src\bof.ps1 : The property 'show_home_button' cannot be found on this object.
+#
+# That is fatal in the worst place possible: Local State / Preferences are
+# written by Brave, so "the key is not there" is the NORMAL case for a fresh or
+# a just-updated profile. Every read or write of a JSON-derived object must go
+# through these three helpers instead of $obj.a.b.c.
+#
+#   Get-BofProp  read   -> $null / caller-supplied default when absent
+#   Set-BofProp  write  -> Add-Member -Force, so missing keys are created
+#   Test-BofObject      -> "is this a JSON object I can navigate into"
+
+function Test-BofObject {
+    <#
+      True for a JSON object (ConvertFrom-Json -> PSCustomObject) and for the
+      hashtables / ordered dictionaries this repo builds by hand. False for
+      $null, strings, numbers, arrays -- i.e. anything whose .Property read
+      would either throw (StrictMode) or silently return nothing.
+    #>
+    param($InputObject)
+
+    if ($null -eq $InputObject) { return $false }
+    if ($InputObject -is [System.Management.Automation.PSCustomObject]) { return $true }
+    if ($InputObject -is [System.Collections.IDictionary]) { return $true }
+    return $false
+}
+
+function Get-BofProp {
+    <#
+      StrictMode-safe property read with a default.
+        Get-BofProp $state 'brave'            -> the object, or $null
+        Get-BofProp $origin 'purchase_validated' -> $true / $null
+    #>
+    param(
+        $InputObject,
+        [Parameter(Mandatory)][string]$Name,
+        $Default = $null
+    )
+
+    if ($null -eq $InputObject) { return $Default }
+
+    # Hashtable / [ordered] hash: PSObject.Properties does not expose the keys.
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        if ($InputObject.Contains($Name)) { return $InputObject[$Name] }
+        return $Default
+    }
+
+    $prop = $InputObject.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $Default }
+    return $prop.Value
+}
+
+function Set-BofProp {
+    <#
+      StrictMode-safe property write: creates the NoteProperty when it is
+      missing, replaces the value when it exists (-Force). Never throws for a
+      key Brave has not written yet.
+    #>
+    param(
+        $InputObject,
+        [Parameter(Mandatory)][string]$Name,
+        $Value
+    )
+
+    if ($null -eq $InputObject) { throw 'Set-BofProp: target object is null.' }
+
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $InputObject[$Name] = $Value
+        return $InputObject
+    }
+
+    $InputObject | Add-Member -Name $Name -Value $Value -MemberType NoteProperty -Force
+    return $InputObject
+}
+
 function Write-BofJsonFile {
     <#
-      Writes JSON without a BOM and with a trailing newline. Brave rewrites
+      Writes JSON without a BOM (and with no trailing newline, exactly like
+      Brave's own Local State). Brave rewrites
       Local State with no BOM, and a BOM makes Chromium log a parse warning
       while silently keeping the OLD value -- exactly the kind of mismatch
       that ends in "settings were reset".
@@ -327,6 +410,67 @@ function Stop-BofBrowser {
 # Activation (Local State)
 # ---------------------------------------------------------------------------
 
+function Set-BofActivationOnState {
+    <#
+      Merges purchase_validated + the sku credential into an ALREADY PARSED
+      Local State object (no file I/O here, so bypass.ps1 can patch a foreign
+      profile with the exact same code instead of keeping its own copy).
+
+      Every step navigates with Get-BofProp/Set-BofProp. The old direct chain
+      ($state.brave.origin.purchase_validated) was the launcher crash:
+      on a fresh profile 'origin' exists with no 'purchase_validated' key, and
+      StrictMode 2.0 turns that read into PropertyNotFoundStrict.
+
+      Returns [pscustomobject]@{ State = <same object>; Changed = <bool> }.
+    #>
+    param([Parameter(Mandatory)]$State)
+
+    $changed = $false
+
+    $brave = Get-BofProp -InputObject $State -Name 'brave'
+    if (-not (Test-BofObject $brave)) {
+        $brave = [pscustomobject]@{}
+        $null = Set-BofProp -InputObject $State -Name 'brave' -Value $brave
+        $changed = $true
+    }
+
+    $origin = Get-BofProp -InputObject $brave -Name 'origin'
+    if (-not (Test-BofObject $origin)) {
+        $origin = [pscustomobject]@{}
+        $null = Set-BofProp -InputObject $brave -Name 'origin' -Value $origin
+        $changed = $true
+    }
+
+    if ((Get-BofProp -InputObject $origin -Name 'purchase_validated') -ne $true) {
+        $null = Set-BofProp -InputObject $origin -Name 'purchase_validated' -Value $true
+        $changed = $true
+    }
+
+    $skus = Get-BofProp -InputObject $State -Name 'skus'
+    if (-not (Test-BofObject $skus)) {
+        $skus = [pscustomobject]@{}
+        $null = Set-BofProp -InputObject $State -Name 'skus' -Value $skus
+        $changed = $true
+    }
+
+    $skuState = Get-BofProp -InputObject $skus -Name 'state'
+    if (-not (Test-BofObject $skuState)) {
+        $skuState = [pscustomobject]@{}
+        $null = Set-BofProp -InputObject $skus -Name 'state' -Value $skuState
+        $changed = $true
+    }
+
+    if ((Get-BofProp -InputObject $skuState -Name '67') -ne $script:BofSkuCredential) {
+        $null = Set-BofProp -InputObject $skuState -Name '67' -Value $script:BofSkuCredential
+        $changed = $true
+    }
+
+    return [pscustomobject]@{
+        State   = $State
+        Changed = $changed
+    }
+}
+
 function Set-BofActivation {
     <#
       Merge (never overwrite) purchase_validated + the sku credential into
@@ -340,35 +484,18 @@ function Set-BofActivation {
     if (-not (Test-Path -LiteralPath $p.DataDir)) { New-Item -ItemType Directory -Path $p.DataDir -Force | Out-Null }
 
     $state = Read-BofJson -Path $p.LocalState
-    if (-not $state) {
-        # No Local State at all: seed the known-good payload verbatim.
+    if (-not (Test-BofObject $state)) {
+        # No Local State at all - or one Brave did not leave us an object in
+        # (truncated write, top-level array): seed the known-good payload
+        # verbatim instead of merging into something that is not an object.
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($p.LocalState, $script:BofActivationJson, $utf8)
         return $true
     }
 
-    $changed = $false
-    if (-not $state.PSObject.Properties['brave']) {
-        $state | Add-Member -Name brave -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force; $changed = $true
-    }
-    if (-not $state.brave.PSObject.Properties['origin']) {
-        $state.brave | Add-Member -Name origin -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force; $changed = $true
-    }
-    if ($state.brave.origin.purchase_validated -ne $true) {
-        $state.brave.origin | Add-Member -Name purchase_validated -Value $true -MemberType NoteProperty -Force; $changed = $true
-    }
-    if (-not $state.PSObject.Properties['skus']) {
-        $state | Add-Member -Name skus -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force; $changed = $true
-    }
-    if (-not $state.skus.PSObject.Properties['state']) {
-        $state.skus | Add-Member -Name state -Value ([pscustomobject]@{}) -MemberType NoteProperty -Force; $changed = $true
-    }
-    if (-not $state.skus.state.PSObject.Properties['67']) {
-        $state.skus.state | Add-Member -Name '67' -Value '{"credentials":{"items":{"6":"7"}}}' -MemberType NoteProperty -Force; $changed = $true
-    }
-
-    if ($changed) { Write-BofJsonFile -Path $p.LocalState -Data $state -Depth 40 }
-    return $changed
+    $result = Set-BofActivationOnState -State $state
+    if ($result.Changed) { Write-BofJsonFile -Path $p.LocalState -Data $result.State -Depth 40 }
+    return $result.Changed
 }
 
 function Get-BofActivationStatus {
@@ -376,7 +503,10 @@ function Get-BofActivationStatus {
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $state = Read-BofJson -Path $p.LocalState
     if (-not $state) { return 'missing' }
-    if ($state.brave -and $state.brave.origin -and $state.brave.origin.purchase_validated -eq $true) { return 'activated' }
+    # Get-BofProp returns $null for a missing level, so the whole
+    # brave -> origin -> purchase_validated chain is safe here.
+    $origin = Get-BofProp -InputObject (Get-BofProp -InputObject $state -Name 'brave') -Name 'origin'
+    if ((Get-BofProp -InputObject $origin -Name 'purchase_validated') -eq $true) { return 'activated' }
     return 'not-activated'
 }
 
@@ -509,13 +639,19 @@ function Set-BofProfileSeed {
     $las = Read-BofJson -Path $p.LocalState
     if ($las) {
         $needWrite = $false
-        if (-not $las.PSObject.Properties['protocol_handler']) {
-            $las | Add-Member -Name protocol_handler -Value ([pscustomobject]@{ excluded_schemes = [pscustomobject]@{} }) -MemberType NoteProperty -Force
+        if (-not (Test-BofObject (Get-BofProp -InputObject $las -Name 'protocol_handler'))) {
+            $null = Set-BofProp -InputObject $las -Name 'protocol_handler' -Value ([pscustomobject]@{ excluded_schemes = [pscustomobject]@{} })
             $needWrite = $true
         }
-        if ($las.PSObject.Properties['browser']) {
-            if ($las.browser.show_home_button -ne [bool]$d.ShowHomeButton) {
-                $las.browser | Add-Member -Name show_home_button -Value ([bool]$d.ShowHomeButton) -MemberType NoteProperty -Force
+        # $las.browser is written by Brave with a variable key set: reading
+        # show_home_button straight off it is what killed the launcher
+        # ("The property 'show_home_button' cannot be found"). Missing key is
+        # simply "not equal yet" and gets created below.
+        $lasBrowser = Get-BofProp -InputObject $las -Name 'browser'
+        if (Test-BofObject $lasBrowser) {
+            $wantHomeButton = [bool]$d.ShowHomeButton
+            if ((Get-BofProp -InputObject $lasBrowser -Name 'show_home_button') -ne $wantHomeButton) {
+                $null = Set-BofProp -InputObject $lasBrowser -Name 'show_home_button' -Value $wantHomeButton
                 $needWrite = $true
             }
         }
@@ -568,6 +704,21 @@ function Get-BofLaunchersWithBadFlag {
     # Unary comma keeps an empty result a real (empty) array.
     $out = [object[]]$hits
     return ,$out
+}
+
+function Get-BofExitCode {
+    <#
+      $LASTEXITCODE only exists once a native/child process has run. Reading it
+      before that is a StrictMode 2.0 error ("The variable '$LASTEXITCODE'
+      cannot be retrieved because it has not been set"), which made
+      Launcher.bat print a red error and return 1 *after* the browser had
+      already started. Ask through here instead of using $LASTEXITCODE raw.
+    #>
+    param([int]$Default = 0)
+
+    $value = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -eq $value) { return $Default }
+    return [int]$value
 }
 
 Write-Verbose ("[bof] common loaded from {0}" -f $PSCommandPath)

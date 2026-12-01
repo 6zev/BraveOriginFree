@@ -72,14 +72,23 @@ function Invoke-BofLaunch {
         return
     }
 
-    if (-not $Quiet) {
-        $report = Set-BofProfileSeed
-        if ($report.Seeded) {
-            $why = if ($report.PathChanged) { 'folder moved - settings re-asserted' } else { 'first run in this profile' }
-            Write-Host ("[O] Reset guard active ({0})" -f $why) -ForegroundColor Green
+    # The reset guard is best effort: if seeding fails (locked/mangled
+    # Local State, odd JSON) the browser must still start. A crash here is
+    # invisible in -Quiet mode and looks like "Launcher.bat does nothing".
+    try {
+        if (-not $Quiet) {
+            $report = Set-BofProfileSeed
+            if ($report.Seeded) {
+                $why = if ($report.PathChanged) { 'folder moved - settings re-asserted' } else { 'first run in this profile' }
+                Write-Host ("[O] Reset guard active ({0})" -f $why) -ForegroundColor Green
+            }
+        } else {
+            Set-BofProfileSeed -Quiet | Out-Null
         }
-    } else {
-        Set-BofProfileSeed -Quiet | Out-Null
+    } catch {
+        if (-not $Quiet) {
+            Write-Host ("[!] Reset guard skipped: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+        }
     }
 
     $flags = Get-BofFlags
@@ -138,7 +147,7 @@ function Show-BofStatus {
 
 switch ($Action) {
     'help'    { Show-BofHelp; exit 0 }
-    'launch'  { Invoke-BofLaunch; exit $LASTEXITCODE }
+    'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }
     'install' {
@@ -154,7 +163,7 @@ switch ($Action) {
     'policies' {
         $f = Join-Path $P.SrcDir 'policies.ps1'
         & $f -Mode $Policies -Force:$Force
-        exit $LASTEXITCODE
+        exit (Get-BofExitCode)
     }
     'fix-shields' {
         # -Status cannot be declared here: a script without [CmdletBinding()]
@@ -171,7 +180,7 @@ switch ($Action) {
     'update' {
         $f = Join-Path $P.SrcDir 'update.ps1'
         & $f -CheckOnly:$CheckOnly
-        exit $LASTEXITCODE
+        exit (Get-BofExitCode)
     }
     'default' {
         $f = Join-Path $P.RootDir 'make-default.ps1'
