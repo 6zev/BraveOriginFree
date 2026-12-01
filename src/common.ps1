@@ -1215,6 +1215,16 @@ function Save-BofExtensionSnapshot {
     $dir = Get-BofVaultDir -RootDir $p.RootDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $file = Join-Path $dir 'extensions.json'
+
+    # Never shrink the safety net: once Brave dropped half the registry, the
+    # snapshot on that machine is the only way back.
+    if (Test-Path -LiteralPath $file) {
+        $old = Read-BofJson -Path $file
+        $oldCount = 0
+        if (Test-BofObject $old) { $oldCount = [int](Get-BofProp -InputObject $old -Name 'count' -Default 0) }
+        if ($oldCount -ge $count) { return $file }
+    }
+
     Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
         count    = $count
         settings = $settings

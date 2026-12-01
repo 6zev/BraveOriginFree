@@ -195,6 +195,13 @@ try {
     $snap = Save-BofExtensionSnapshot -RootDir $root
     Check ($null -ne $snap -and (Test-Path -LiteralPath $snap)) 'extension snapshot saved' 'no snapshot'
 
+    # A smaller live registry must never replace the bigger snapshot.
+    [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{"aaa":{"state":1}}}}',
+        (New-Object System.Text.UTF8Encoding($false)))
+    $null = Save-BofExtensionSnapshot -RootDir $root
+    $kept = Read-BofJson -Path $snap
+    Check ([int](Get-BofProp -InputObject $kept -Name 'count') -eq 2) 'snapshot never shrinks' ('count = ' + (Get-BofProp -InputObject $kept -Name 'count'))
+
     # Brave drops the registry while the folders are still there
     [System.IO.File]::WriteAllText((Join-Path $prof 'Preferences'), '{"extensions":{"settings":{}}}',
         (New-Object System.Text.UTF8Encoding($false)))
