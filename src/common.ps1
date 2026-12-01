@@ -340,6 +340,13 @@ function Get-BofDefaults {
         # because Brave deletes the folder as well as the pref entry.
         KeepExtensionFiles            = $true
         MaxExtensionMb                = 50
+        # A restored entry must stop looking like an "externally installed"
+        # extension: those are removed at startup when the installing program is
+        # not on this PC, which is exactly the IDM loop.
+        NormalizeRestoredExtensions   = $true
+        # Repair + snapshot again after Brave exits, so the next start already
+        # has the extensions back without the user running anything.
+        KeepExtensionsAutoRepair      = $true
         # Snapshot Network\Cookies per machine too. Restoring the key alone
         # cannot bring sessions back because Brave rewrites the DB on the other
         # PC (with its own key); the file itself has to come back.
@@ -1477,6 +1484,64 @@ function Restore-BofCookieDbForMachine {
     return 'restored'
 }
 
+function Start-BofPostExitRepair {
+    <#
+      Spawns a hidden helper that waits for Brave to exit, then repairs and
+      re-snapshots the extensions. This is what makes the extension vault
+      automatic: whatever Brave drops during a session is back before the next
+      start, and anything installed in that session is captured.
+
+      One helper at a time (data\.bof-watchdog.pid), and it never blocks the
+      launch: the browser starts first, the helper only watches.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.KeepExtensionsAutoRepair) { return 'disabled' }
+
+    $pidFile = Join-Path $p.DataDir '.bof-watchdog.pid'
+    if (Test-Path -LiteralPath $pidFile) {
+        $oldPid = 0
+        try { $oldPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim()) } catch { $oldPid = 0 }
+        if ($oldPid -gt 0) {
+            $alive = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+            if ($alive) { return 'already-running' }
+        }
+    }
+
+    $bof = Join-Path $p.SrcDir 'bof.ps1'
+    if (-not (Test-Path -LiteralPath $bof)) { return 'no-script' }
+
+    try {
+        $proc = Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                            '-File', ('"{0}"' -f $bof), '-Action', 'postexit') `
+            -WindowStyle Hidden -PassThru
+        if ($proc) {
+            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($pidFile, [string]$proc.Id, $utf8)
+            return 'started'
+        }
+    } catch { }
+    return 'failed'
+}
+
+function Wait-BofBrowserGone {
+    <#
+      Blocks until brave.exe is gone (or the timeout expires). Used by the
+      hidden postexit helper.
+    #>
+    param([int]$TimeoutSec = 43200, [int]$PollMs = 2000)
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-BofRunning)) { return $true }
+        Start-Sleep -Milliseconds $PollMs
+    }
+    return $false
+}
+
 function Get-BofExtensionState {
     param([string]$RootDir)
 
@@ -1639,38 +1704,98 @@ function Save-BofExtensionSnapshot {
     return $file
 }
 
+function Update-BofExtensionLocations {
+    <#
+      Rewrites "externally installed" entries to INTERNAL (1) so Brave stops
+      treating them as things an installer must keep declaring - that is what
+      makes it delete the IDM module on a PC without IDM.
+
+      Only the external flavours are touched: 2 = EXTERNAL_PREF, 3 =
+      EXTERNAL_REGISTRY, 10 = EXTERNAL_COMPONENT, plus anything flagged
+      from_webstore. UNPACKED (4), COMPONENT (5), COMMAND_LINE (8) and the two
+      policy locations are left exactly as they are.
+    #>
+    param(
+        [string]$RootDir,
+        $Settings
+    )
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.NormalizeRestoredExtensions) { return 0 }
+    if (-not (Test-BofObject $Settings)) { return 0 }
+
+    $changed = 0
+    foreach ($prop in @($Settings.PSObject.Properties)) {
+        $entry = $prop.Value
+        if (-not (Test-BofObject $entry)) { continue }
+        $location = Get-BofProp -InputObject $entry -Name 'location'
+        $fromStore = Get-BofProp -InputObject $entry -Name 'from_webstore'
+        $isExternal = ($null -ne $location -and @(2, 3, 10) -contains [int]$location) -or ($fromStore -eq $true)
+        if (-not $isExternal) { continue }
+        $null = Set-BofProp -InputObject $entry -Name 'location' -Value 1
+        $null = Set-BofProp -InputObject $entry -Name 'from_webstore' -Value $false
+        $changed++
+    }
+    return $changed
+}
+
 function Repair-BofExtensionRegistry {
     <#
-      'no-snapshot' / 'no-profile' / 'ok' / 'nothing-on-disk' / 'healed'
+      'no-snapshot' / 'no-profile' / 'ok' / 'normalized' / 'nothing-on-disk' /
+      'healed' / 'healed+files'
 
-      Brave drops an extension when it cannot find its registration, and a
-      profile that moved between PCs can end up with an empty
-      extensions.settings while data\Default\Extensions\<id> is still there.
-      This merges the missing entries back from this machine's snapshot - only
-      for ids whose directory exists, never overwriting a live entry.
+      Two jobs, both needed to stop an externally installed module (IDM
+      integration, ...) from vanishing:
+
+      1. **normalise** live entries that still look externally installed
+         (location 2/3/10 or from_webstore) to INTERNAL - otherwise Brave
+         removes them at the next start even though nothing is missing yet;
+      2. **restore** what is already gone: the folder from the vault first, then
+         the registry entry (an entry without files is a dead entry Brave drops
+         again).
+
+      Runs from the launcher before every start, from the hidden post-exit
+      helper, and on demand via `Brave.bat --fixext`.
     #>
     param([string]$RootDir)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    $file = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
-    if (-not (Test-Path -LiteralPath $file)) { return 'no-snapshot' }
-
-    $snap = Read-BofJson -Path $file
-    $snapSettings = Get-BofProp -InputObject $snap -Name 'settings'
-    if (-not (Test-BofObject $snapSettings)) { return 'no-snapshot' }
-    $snapCount = @($snapSettings.PSObject.Properties).Count
-    if ($snapCount -eq 0) { return 'no-snapshot' }
 
     $prefs = Read-BofJson -Path $p.Preferences
     if (-not (Test-BofObject $prefs)) { return 'no-profile' }
 
     $extRoot = Join-Path $p.ProfileDir 'Extensions'
-    $restored = 0
-
     $current = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
     if (-not (Test-BofObject $current)) {
         $current = [pscustomobject]@{}
         $null = Set-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Value $current
+    }
+
+    # ---- 1. normalise what is there right now ----------------------------
+    $normalizedCount = Update-BofExtensionLocations -RootDir $p.RootDir -Settings $current
+    $wrote = $false
+    if ($normalizedCount -gt 0) {
+        $backup = "$($p.Preferences).bof-ext-backup"
+        if (-not (Test-Path -LiteralPath $backup)) {
+            Copy-Item -LiteralPath $p.Preferences -Destination $backup -Force
+        }
+        Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+        $wrote = $true
+    }
+
+    # ---- 2. restore what Brave already dropped ---------------------------
+    $file = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
+    if (-not (Test-Path -LiteralPath $file)) {
+        if ($normalizedCount -gt 0) { return 'normalized' }
+        return 'no-snapshot'
+    }
+
+    $snap = Read-BofJson -Path $file
+    $snapSettings = Get-BofProp -InputObject $snap -Name 'settings'
+    if (-not (Test-BofObject $snapSettings)) {
+        if ($normalizedCount -gt 0) { return 'normalized' }
+        return 'no-snapshot'
     }
 
     $missingIds = @()
@@ -1679,26 +1804,44 @@ function Repair-BofExtensionRegistry {
         if (Test-BofObject (Get-BofProp -InputObject $current -Name $id)) { continue }
         $missingIds += $id
     }
-    if (@($missingIds).Count -eq 0) { return 'ok' }
+    if (@($missingIds).Count -eq 0) {
+        if ($normalizedCount -gt 0) { return 'normalized' }
+        return 'ok'
+    }
 
-    # Files first: an externally installed module (IDM integration, ...) has its
-    # directory deleted as well, so re-adding the pref alone would leave a dead
-    # entry that Brave drops again.
     $filesRestored = Restore-BofExtensionFiles -RootDir $p.RootDir -Ids $missingIds
 
+    $restored = 0
     foreach ($id in $missingIds) {
         if (-not (Test-Path -LiteralPath (Join-Path $extRoot $id))) { continue }
         $entry = Get-BofProp -InputObject $snapSettings -Name $id
+        if (Test-BofObject $entry) {
+            $copy = [pscustomobject]@{}
+            foreach ($prop in @($entry.PSObject.Properties)) {
+                $null = Set-BofProp -InputObject $copy -Name $prop.Name -Value $prop.Value
+            }
+            $entry = $copy
+        }
         $null = Set-BofProp -InputObject $current -Name $id -Value $entry
         $restored++
     }
 
-    if ($restored -eq 0) { return 'nothing-on-disk' }
+    # A freshly added entry can itself be an external one: normalise again.
+    $null = Update-BofExtensionLocations -RootDir $p.RootDir -Settings $current
 
-    $backup = "$($p.Preferences).bof-ext-backup"
-    if (-not (Test-Path -LiteralPath $backup)) {
-        Copy-Item -LiteralPath $p.Preferences -Destination $backup -Force
+    if ($restored -eq 0) {
+        if (@($filesRestored).Count -gt 0) {
+            Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+            return 'nothing-on-disk'
+        }
+        if ($normalizedCount -gt 0 -and -not $wrote) {
+            Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
+            return 'normalized'
+        }
+        if ($normalizedCount -gt 0) { return 'normalized' }
+        return 'ok'
     }
+
     Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
     if (@($filesRestored).Count -gt 0) { return 'healed+files' }
     return 'healed'

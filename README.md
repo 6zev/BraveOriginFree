@@ -352,8 +352,20 @@ data\.bof-vault\<machine>\extensions\files\<id>\...   # the extension itself
 data\.bof-vault\<machine>\extensions.json               # the registry entry
 ```
 
-`Brave.bat --fixext` puts both back (it closes Brave first, because extension files are locked
-while it runs):
+Restoring is automatic:
+
+1. **before Brave starts**, the launcher repairs anything the vault has and the profile does not
+   (folders first, then the registry entry);
+2. the restored entry is **normalised** - `location` 1 (INTERNAL), `from_webstore` false - because an
+   entry that still looks "externally installed" is removed again at startup when the installer is
+   not on this PC. That normalisation is what actually breaks the loop;
+3. **after Brave exits**, a hidden helper (`-Action postexit`, one per session, pid in
+   `data\.bof-watchdog.pid`) repairs again and re-snapshots, so whatever Brave dropped during the
+   session is back before the next start and anything installed during it is captured.
+
+Nothing to click, and nothing stays in a broken state between two launches. `Brave.bat --fixext`
+remains as the on-demand button (it closes Brave first, because extension files are locked while it
+runs):
 
 ```
    on disk  0 -> 1
@@ -362,8 +374,10 @@ while it runs):
 ```
 
 `--resetdiag` reports it as well (`extension files N folder(s) in the vault` plus
-`in the vault but not on disk: <ids>`). Limits: files bigger than `MaxExtensionMb` (50) are not
-stored, and an extension that was never snapshotted on this PC has to be installed once more.
+`in the vault but not on disk: <ids>`). Switches: `KeepExtensionFiles` (store the folders),
+`KeepExtensionsAutoRepair` (the post-exit helper), `NormalizeRestoredExtensions` (the
+location fix), `MaxExtensionMb` (50). Limits: files bigger than `MaxExtensionMb` are not stored,
+and an extension that was never snapshotted on this PC has to be installed once more.
 
 ### Why were the Shields filter lists disappearing?
 

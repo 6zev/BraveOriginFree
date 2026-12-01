@@ -41,7 +41,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
                  'resetdiag','tamper','untamper','rebaseline','chromeplus','packageloader',
-                 'fixext','help')]
+                 'fixext','postexit','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -120,6 +120,14 @@ function Invoke-BofLaunch {
 
     $flags = Get-BofFlags
     Start-Process -FilePath $P.OriginExe -ArgumentList $flags -WorkingDirectory $P.BinDir
+
+    # Automatic extension vault: a hidden helper waits for Brave to exit, then
+    # repairs what Brave dropped during the session and snapshots what was
+    # installed during it. No user command involved.
+    $watch = Start-BofPostExitRepair -RootDir $P.RootDir
+    if (-not $Quiet -and $watch -eq 'failed') {
+        Write-Host '[!] Extension watcher could not start (Brave.bat --fixext still works).' -ForegroundColor Yellow
+    }
     return
 }
 
@@ -376,6 +384,26 @@ function Invoke-BofPackageLoader {
     return 0
 }
 
+function Invoke-BofPostExitRepair {
+    <#
+      Hidden helper (started by the launcher, -Action postexit): wait for Brave
+      to exit, repair, snapshot, clear the pid file.
+    #>
+    $pidFile = Join-Path $P.DataDir '.bof-watchdog.pid'
+    try {
+        $null = Wait-BofBrowserGone -TimeoutSec 43200
+        $null = Repair-BofExtensionRegistry -RootDir $P.RootDir
+        $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
+        $null = Save-BofCryptKeyVault -RootDir $P.RootDir
+        $null = Save-BofCookieDbSnapshot -RootDir $P.RootDir
+    } catch {
+        # A hidden helper must never pop a window or leave a lock behind.
+    } finally {
+        Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    }
+    return 0
+}
+
 function Invoke-BofFixExtensions {
     Show-BofBanner 'Extensions - restore from the vault'
     if (Test-BofRunning) {
@@ -437,6 +465,7 @@ switch ($Action) {
     'chromeplus'{ exit (Invoke-BofChromePlus -CheckOnly:$CheckOnly) }
     'packageloader'{ exit (Invoke-BofPackageLoader -SkipDownload:$CheckOnly) }
     'fixext'    { exit (Invoke-BofFixExtensions) }
+    'postexit'  { exit (Invoke-BofPostExitRepair) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

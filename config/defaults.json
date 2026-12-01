@@ -26,6 +26,8 @@
   "KeepExtensionBackup": true,
   "KeepExtensionFiles": true,
   "MaxExtensionMb": 50,
+  "NormalizeRestoredExtensions": true,
+  "KeepExtensionsAutoRepair": true,
   "KeepCookieDbPerMachine": true,
   "UseChromePlus": true,
   "DisableEncryptionWin": false,

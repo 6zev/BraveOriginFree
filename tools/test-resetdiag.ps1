@@ -322,6 +322,33 @@ try {
     $restoredPrefs = Read-BofJson -Path (Join-Path $prof 'Preferences')
     Check ($null -ne (Get-BofProp -InputObject (Get-BofJsonPath -InputObject $restoredPrefs -Path 'extensions.settings') -Name $idmId)) 'extension entry is back' 'entry missing'
 
+    # restored entries must stop looking externally installed (IDM loop)
+    $normalized = Read-BofJson -Path (Join-Path $prof 'Preferences')
+    $idmEntry = Get-BofProp -InputObject (Get-BofJsonPath -InputObject $normalized -Path 'extensions.settings') -Name $idmId
+    Check ($null -ne $idmEntry) 'idm entry exists after repair' 'missing'
+    Check ((Get-BofProp -InputObject $idmEntry -Name 'location') -eq 1) 'restored entry is location=1 (internal)' ('got ' + (Get-BofProp -InputObject $idmEntry -Name 'location'))
+    # absent or false both mean "not from the webstore"
+    Check ((Get-BofProp -InputObject $idmEntry -Name 'from_webstore') -ne $true) 'restored entry is not from_webstore' 'still external'
+
+    # a LIVE external entry must be normalised even when nothing is missing:
+    # that is the actual IDM loop (Brave removes it at the next start)
+    $normRoot = New-Fixture -PreferencesJson '{"extensions":{"settings":{"idmx":{"location":10,"from_webstore":true},"unp":{"location":4}}}}'
+    $normPrefs = Join-Path (Join-Path (Join-Path $normRoot 'data') 'Default') 'Preferences'
+    Check ((Repair-BofExtensionRegistry -RootDir $normRoot) -eq 'normalized') 'live external entry -> normalized' 'wrong result'
+    $normRead = Read-BofJson -Path $normPrefs
+    $normEntry = Get-BofProp -InputObject (Get-BofJsonPath -InputObject $normRead -Path 'extensions.settings') -Name 'idmx'
+    Check ((Get-BofProp -InputObject $normEntry -Name 'location') -eq 1) 'live entry location becomes 1' ('got ' + (Get-BofProp -InputObject $normEntry -Name 'location'))
+    $unpEntry = Get-BofProp -InputObject (Get-BofJsonPath -InputObject $normRead -Path 'extensions.settings') -Name 'unp'
+    Check ((Get-BofProp -InputObject $unpEntry -Name 'location') -eq 4) 'unpacked extension is left alone' ('got ' + (Get-BofProp -InputObject $unpEntry -Name 'location'))
+
+    # watchdog: disabled by config -> no process, no pid file
+    $wdRoot = New-Fixture -PreferencesJson '{"extensions":{"settings":{}}}'
+    $wdCfgDir = Join-Path $wdRoot 'config'
+    New-Item -ItemType Directory -Path $wdCfgDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $wdCfgDir 'defaults.json'),
+        '{"KeepExtensionsAutoRepair": false}', (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Start-BofPostExitRepair -RootDir $wdRoot) -eq 'disabled') 'watchdog honours KeepExtensionsAutoRepair=false' 'started anyway'
+
     # too big -> never snapshotted
     $bigDir = Join-Path $extRoot 'bigext'
     New-Item -ItemType Directory -Path $bigDir -Force | Out-Null
