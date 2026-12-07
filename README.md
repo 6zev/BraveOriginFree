@@ -412,6 +412,15 @@ Restoring is automatic:
    `data\.bof-watchdog.pid`) repairs again and re-snapshots, so whatever Brave dropped during the
    session is back before the next start and anything installed during it is captured.
 
+The helper is handed the **exact pid** of the browser the launcher started, and it ends when that
+process ends. It has to be, because the obvious implementation is wrong: waiting for "no process
+named `brave` anywhere" outlives the session the moment a `brave_proxy` or crashpad child is still
+listed, and never returns at all if you close and reopen the browser. Either way a hidden
+`powershell.exe` survived and kept the portable folder open - `--status` now reports it
+(`watcher running (pid N)` / `not running`) and `Brave.bat --stopwatch` ends a stuck one, which also
+releases the folder so the drive can be ejected or moved. A stale helper is reaped automatically on
+the next launch.
+
 Nothing to click, and nothing stays in a broken state between two launches. `Brave.bat --fixext`
 remains as the on-demand button (it closes Brave first, because extension files are locked while it
 runs):

@@ -43,7 +43,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('launch','status','seed','install','policies','fix-shields','update','default',
                  'resetdiag','tamper','untamper','rebaseline','chromeplus','packageloader',
-                 'fixext','postexit','help')]
+                 'fixext','postexit','stopwatch','help')]
     [string]$Action,
 
     [switch]$CheckOnly,
@@ -53,6 +53,9 @@ param(
     [switch]$FixFlags,
     [Parameter(DontShow)]
     [switch]$Diagnose,
+    # postexit: the brave.exe this helper should watch. Set by the launcher;
+    # 0 means "fall back to 'any brave process anywhere'".
+    [int]$BrowserPid = 0,
     [switch]$NoPause,
     [switch]$Quiet
 )
@@ -88,6 +91,7 @@ function Show-BofHelp {
     Write-Host '  Brave.bat --untamper     restore Preferences after --tamper'
     Write-Host '  Brave.bat --chromeplus   install the portable loader (no console flash)'
     Write-Host '  Brave.bat --fixext       reinstall dropped extensions from the vault'
+    Write-Host '  Brave.bat --stopwatch    end the background extension watcher'
     Write-Host '  Brave.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
 }
@@ -121,12 +125,17 @@ function Invoke-BofLaunch {
     }
 
     $flags = Get-BofFlags
-    Start-Process -FilePath $P.OriginExe -ArgumentList $flags -WorkingDirectory $P.BinDir
+    $browser = Start-Process -FilePath $P.OriginExe -ArgumentList $flags -WorkingDirectory $P.BinDir -PassThru
 
-    # Automatic extension vault: a hidden helper waits for Brave to exit, then
-    # repairs what Brave dropped during the session and snapshots what was
-    # installed during it. No user command involved.
-    $watch = Start-BofPostExitRepair -RootDir $P.RootDir
+    # Automatic extension vault: a hidden helper waits for the browser to exit,
+    # then repairs what Brave dropped during the session and snapshots what was
+    # installed during it. No user command involved. It is handed the exact pid
+    # it should watch - otherwise it waits for "any brave process anywhere",
+    # which is how it ended up living on (and holding the folder) after the
+    # browser was closed.
+    $browserPid = 0
+    if ($browser) { $browserPid = $browser.Id }
+    $watch = Start-BofPostExitRepair -RootDir $P.RootDir -BrowserPid $browserPid
     if (-not $Quiet -and $watch -eq 'failed') {
         Write-Host '[!] Extension watcher could not start (Brave.bat --fixext still works).' -ForegroundColor Yellow
     }
@@ -196,6 +205,12 @@ function Show-BofStatus {
         }
     }
     Write-Host ("   on disk        {0}  registered {1}" -f $exState.OnDiskCount, $exState.RegisteredCount) -ForegroundColor Gray
+    # The watcher is a background powershell.exe that outlives the launcher, so
+    # "why is something still holding this folder?" has to be answerable here.
+    $watchPid = Get-BofWatchdogPid -RootDir $P.RootDir
+    $watchState = if ($watchPid -gt 0) { "running (pid $watchPid) - exits with the browser session" }
+                  else { 'not running' }
+    Write-Host ("   watcher        {0}" -f $watchState) -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Reset guard baseline' -ForegroundColor Cyan
     $tp = Get-BofTrackedPrefState -RootDir $P.RootDir
@@ -413,12 +428,19 @@ function Invoke-BofPackageLoader {
 
 function Invoke-BofPostExitRepair {
     <#
-      Hidden helper (started by the launcher, -Action postexit): wait for Brave
-      to exit, repair, snapshot, clear the pid file.
+      Hidden helper (started by the launcher, -Action postexit): wait for the
+      browser session to end, repair, snapshot, clear the pid file.
+
+      -BrowserPid is the brave.exe to watch. It is optional so the action can
+      still be driven by hand for diagnosis; without it the wait falls back to
+      "no brave process anywhere", which is only safe because the timeout is
+      now bounded (see Wait-BofBrowserGone).
     #>
+    param([int]$BrowserPid = 0)
+
     $pidFile = Join-Path $P.DataDir '.bof-watchdog.pid'
     try {
-        $null = Wait-BofBrowserGone -TimeoutSec 43200
+        $null = Wait-BofBrowserGone -BrowserPid $BrowserPid
         $null = Repair-BofExtensionRegistry -RootDir $P.RootDir
         $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
         $null = Save-BofCryptKeyVault -RootDir $P.RootDir
@@ -483,16 +505,43 @@ function Invoke-BofRebaseline {
     return 0
 }
 
+function Invoke-BofStopWatchdog {
+    <#
+      Ends the background watcher by hand. This is the escape hatch for a helper
+      left over from a session that was force-killed (or from a build older than
+      the BrowserPid fix), which would otherwise sit there holding the portable
+      folder until its timeout expired.
+    #>
+    Show-BofBanner 'Extension watcher'
+    $watchPid = Get-BofWatchdogPid -RootDir $P.RootDir
+    if ($watchPid -le 0) {
+        Write-Host '[~] No watcher is running for this folder.' -ForegroundColor Gray
+        Write-Host ''
+        return 0
+    }
+    if (Stop-BofWatchdog -RootDir $P.RootDir) {
+        Write-Host ('[O] Stopped the watcher (pid {0}); the folder is released.' -f $watchPid) -ForegroundColor Green
+        Write-Host '    The next Brave.bat start launches a fresh one.' -ForegroundColor Gray
+    } else {
+        Write-Host ('[x] Could not stop pid {0} - close it from Task Manager.' -f $watchPid) -ForegroundColor Red
+        Write-Host ''
+        return 1
+    }
+    Write-Host ''
+    return 0
+}
+
 switch ($Action) {
     'help'      { Show-BofHelp; exit 0 }
     'resetdiag' { Show-BofResetDiag; exit 0 }
+    'stopwatch' { exit (Invoke-BofStopWatchdog) }
     'tamper'    { exit (Invoke-BofTamper) }
     'untamper'  { exit (Invoke-BofTamper -Restore) }
     'rebaseline'{ exit (Invoke-BofRebaseline) }
     'chromeplus'{ exit (Invoke-BofChromePlus -CheckOnly:$CheckOnly) }
     'packageloader'{ exit (Invoke-BofPackageLoader -SkipDownload:$CheckOnly) }
     'fixext'    { exit (Invoke-BofFixExtensions) }
-    'postexit'  { exit (Invoke-BofPostExitRepair) }
+    'postexit'  { exit (Invoke-BofPostExitRepair -BrowserPid $BrowserPid) }
     'launch'  { Invoke-BofLaunch; exit (Get-BofExitCode) }
     'seed'    { Set-BofProfileSeed | Out-Null; exit 0 }
     'status'  { Show-BofStatus; exit 0 }

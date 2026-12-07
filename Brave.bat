@@ -34,6 +34,7 @@ if /I "%~1"=="--untamper"   goto :untamper
 if /I "%~1"=="--rebaseline" goto :rebaseline
 if /I "%~1"=="--chromeplus" goto :chromeplus
 if /I "%~1"=="--fixext"     goto :fixext
+if /I "%~1"=="--stopwatch"  goto :stopwatch
 if /I "%~1"=="--help"       goto :help
 if /I "%~1"=="-?"           goto :help
 
@@ -79,6 +80,11 @@ exit /b 0
 
 :fixext
 powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action fixext
+pause
+exit /b 0
+
+:stopwatch
+powershell -NoProfile -ExecutionPolicy Bypass -File "%BOF_PS1%" -Action stopwatch
 pause
 exit /b 0
 

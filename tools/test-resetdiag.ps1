@@ -412,6 +412,52 @@ try {
     Check ($iniText -notmatch '(?m)^\s*\[tabs\]|^\s*\[keymapping\]') 'generated ini has no upstream-only sections' 'upstream section present'
     Check ($iniText -notmatch 'chrome_plus/releases') 'generated ini points at no upstream download URL' 'stale download URL'
 
+    # --- extension watcher must not outlive its browser session ------------
+    # Reported: "dù đã tắt brave vẫn còn 1 tiến trình powershell giữ folder
+    # portable". The helper waited for "no brave process anywhere" under a
+    # 12-hour deadline, so a stray child kept it alive and it held the folder.
+    # It is handed the exact browser pid now, and a stale one is reaped.
+    $wRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+    New-Item -ItemType Directory -Path (Join-Path $wRoot 'data') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $wRoot 'config') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $wRoot 'config/defaults.json'), '{}', (New-Object System.Text.UTF8Encoding($false)))
+    $wPidFile = Join-Path $wRoot 'data/.bof-watchdog.pid'
+
+    Check ((Get-BofWatchdogPid -RootDir $wRoot) -eq 0) 'no pid file -> watcher pid 0' 'reported a pid'
+
+    [System.IO.File]::WriteAllText($wPidFile, '999999', (New-Object System.Text.UTF8Encoding($false)))
+    Check ((Get-BofWatchdogPid -RootDir $wRoot) -eq 0) 'dead pid in the file -> watcher pid 0' 'trusted a dead pid'
+
+    $child = $null
+    try { $child = Start-Process -FilePath 'sleep' -ArgumentList '300' -PassThru -ErrorAction Stop } catch { $child = $null }
+    if ($child) {
+        [System.IO.File]::WriteAllText($wPidFile, [string]$child.Id, (New-Object System.Text.UTF8Encoding($false)))
+        Check ((Get-BofWatchdogPid -RootDir $wRoot) -eq $child.Id) 'live pid is reported' 'live pid not seen'
+        Check ((Stop-BofWatchdog -RootDir $wRoot -Quiet) -eq $true) 'Stop-BofWatchdog reaps a live helper' 'did not reap'
+        Start-Sleep -Milliseconds 400
+        Check ($null -eq (Get-Process -Id $child.Id -ErrorAction SilentlyContinue)) 'reaped helper is really gone' 'still alive'
+        Check (-not (Test-Path -LiteralPath $wPidFile)) 'reaping clears the pid file' 'pid file left behind'
+    }
+
+    # With a pid, the wait ends as soon as THAT process is gone, and a live one
+    # hits a bounded timeout instead of the old 12-hour deadline.
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Check ((Wait-BofBrowserGone -BrowserPid 999999 -TimeoutSec 30 -PollMs 200) -eq $true) 'gone pid -> wait returns true' 'did not return true'
+    $sw.Stop()
+    Check ($sw.ElapsedMilliseconds -lt 5000) 'gone pid -> wait returns promptly' ('took ' + $sw.ElapsedMilliseconds + 'ms')
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $timedOut = (Wait-BofBrowserGone -BrowserPid $PID -TimeoutSec 2 -PollMs 300)
+    $sw.Stop()
+    Check ($timedOut -eq $false) 'live pid -> wait times out instead of hanging' 'returned true'
+    Check ($sw.ElapsedMilliseconds -lt 10000) 'live pid -> timeout is bounded' ('took ' + $sw.ElapsedMilliseconds + 'ms')
+
+    # The default may not be measured in hours: a helper that outlives its
+    # browser is exactly the reported bug.
+    $src = Get-Content -LiteralPath (Join-Path $repoRoot 'src\common.ps1') -Raw
+    $sig = [regex]::Match($src, '(?s)function Wait-BofBrowserGone.*?\$TimeoutSec = (\d+)')
+    Check ($sig.Success -and [int]$sig.Groups[1].Value -le 3600) 'watcher default timeout is bounded (<= 1h)' ('got ' + $(if ($sig.Success) { $sig.Groups[1].Value } else { '?' }))
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

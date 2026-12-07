@@ -1634,41 +1634,45 @@ function Restore-BofCookieDbForMachine {
 
 function Start-BofPostExitRepair {
     <#
-      Spawns a hidden helper that waits for Brave to exit, then repairs and
-      re-snapshots the extensions. This is what makes the extension vault
-      automatic: whatever Brave drops during a session is back before the next
-      start, and anything installed in that session is captured.
+      Spawns a hidden helper that waits for the browser session to end, then
+      repairs and re-snapshots the extensions. This is what makes the extension
+      vault automatic: whatever Brave drops during a session is back before the
+      next start, and anything installed in that session is captured.
 
-      One helper at a time (data\.bof-watchdog.pid), and it never blocks the
-      launch: the browser starts first, the helper only watches.
+      -BrowserPid is the brave.exe the launcher just started. The helper watches
+      THAT pid, so it ends when the user's browser ends - not when some
+      unrelated brave_proxy happens to disappear, and not after a 12-hour
+      deadline. Without it the helper could outlive its session and sit there
+      holding the portable folder, which is exactly the reported symptom.
+
+      One helper at a time: a stale one (crashed, or left over from a session
+      that was force-killed) is reaped first, so they can never pile up.
     #>
-    param([string]$RootDir)
+    param([string]$RootDir, [int]$BrowserPid = 0)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $d = Get-BofDefaults -RootDir $p.RootDir
     if (-not $d.KeepExtensionsAutoRepair) { return 'disabled' }
 
-    $pidFile = Join-Path $p.DataDir '.bof-watchdog.pid'
-    if (Test-Path -LiteralPath $pidFile) {
-        $oldPid = 0
-        try { $oldPid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim()) } catch { $oldPid = 0 }
-        if ($oldPid -gt 0) {
-            $alive = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-            if ($alive) { return 'already-running' }
-        }
+    # Never leave two helpers alive: they would both rewrite Preferences and
+    # the vault at exit.
+    if ((Get-BofWatchdogPid -RootDir $p.RootDir) -gt 0) {
+        $null = Stop-BofWatchdog -RootDir $p.RootDir -Quiet
     }
 
     $bof = Join-Path $p.SrcDir 'bof.ps1'
     if (-not (Test-Path -LiteralPath $bof)) { return 'no-script' }
 
+    $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+              '-File', ('"{0}"' -f $bof), '-Action', 'postexit')
+    if ($BrowserPid -gt 0) { $args += @('-BrowserPid', [string]$BrowserPid) }
+
     try {
-        $proc = Start-Process -FilePath 'powershell.exe' `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-                            '-File', ('"{0}"' -f $bof), '-Action', 'postexit') `
-            -WindowStyle Hidden -PassThru
+        $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $args `
+            -WindowStyle Hidden -PassThru -WorkingDirectory $p.RootDir
         if ($proc) {
             $utf8 = New-Object System.Text.UTF8Encoding($false)
-            [System.IO.File]::WriteAllText($pidFile, [string]$proc.Id, $utf8)
+            [System.IO.File]::WriteAllText((Join-Path $p.DataDir '.bof-watchdog.pid'), [string]$proc.Id, $utf8)
             return 'started'
         }
     } catch { }
@@ -1677,17 +1681,80 @@ function Start-BofPostExitRepair {
 
 function Wait-BofBrowserGone {
     <#
-      Blocks until brave.exe is gone (or the timeout expires). Used by the
-      hidden postexit helper.
+      Blocks until the browser session we started is gone.
+
+      -BrowserPid, when given, is the brave.exe the launcher spawned: the wait
+      then ends exactly when THAT process exits. Without it we fall back to
+      "no process named brave/brave_proxy/chrome_proxy anywhere", which is the
+      old behaviour and is why the helper could outlive its session:
+
+        * a stray brave_proxy / crashpad handler still listed kept the loop
+          alive, and
+        * closing and reopening the browser meant "running" was true forever,
+
+      either way leaving a hidden powershell.exe holding the folder. The
+      timeout used to be 12 hours (43200s), so "forever" was literal. It is
+      now bounded and, with a pid, normally ends within a second or two.
+
+      Returns $true when the browser is gone, $false on timeout.
     #>
-    param([int]$TimeoutSec = 43200, [int]$PollMs = 2000)
+    param(
+        [int]$TimeoutSec = 1800,
+        [int]$PollMs = 1000,
+        [int]$BrowserPid = 0
+    )
 
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
-        if (-not (Test-BofRunning)) { return $true }
+        if ($BrowserPid -gt 0) {
+            $proc = Get-Process -Id $BrowserPid -ErrorAction SilentlyContinue
+            if (-not $proc) { return $true }
+        } elseif (-not (Test-BofRunning)) {
+            return $true
+        }
         Start-Sleep -Milliseconds $PollMs
     }
     return $false
+}
+
+function Get-BofWatchdogPid {
+    <#
+      The pid recorded in data\.bof-watchdog.pid, or 0. A pid file whose
+      process is gone reads as 0, so a crashed helper never blocks the next one.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $pidFile = Join-Path $p.DataDir '.bof-watchdog.pid'
+    if (-not (Test-Path -LiteralPath $pidFile)) { return 0 }
+    $value = 0
+    try { $value = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim()) } catch { $value = 0 }
+    if ($value -le 0) { return 0 }
+    if (-not (Get-Process -Id $value -ErrorAction SilentlyContinue)) { return 0 }
+    return $value
+}
+
+function Stop-BofWatchdog {
+    <#
+      Ends a running helper early. Called before starting a new one (so two
+      helpers can never fight over the vault) and at the end of a session, so
+      the folder is released the moment the browser is gone instead of when a
+      timeout expires.
+    #>
+    param([string]$RootDir, [switch]$Quiet)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $existing = Get-BofWatchdogPid -RootDir $p.RootDir
+    if ($existing -le 0) { return $false }
+
+    try {
+        Stop-Process -Id $existing -Force -ErrorAction Stop
+        if (-not $Quiet) {
+            Write-Host ('[~] Stopped the previous extension watcher (pid {0}).' -f $existing) -ForegroundColor DarkGray
+        }
+    } catch { }
+    Remove-Item -LiteralPath (Join-Path $p.DataDir '.bof-watchdog.pid') -Force -ErrorAction SilentlyContinue
+    return $true
 }
 
 function Get-BofExtensionState {
