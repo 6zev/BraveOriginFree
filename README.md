@@ -413,16 +413,45 @@ data\.bof-vault\<machine>\extensions\files\<id>\...   # the extension itself
 data\.bof-vault\<machine>\extensions.json               # the registry entry
 ```
 
+**There are three parts, and the extension is removed again if any one is missing:**
+
+| # | Part | Why it is needed |
+|---|---|---|
+| 1 | `data\Default\Extensions\<id>\` | the code |
+| 2 | `Preferences` -> `extensions.settings` entry, `location` **1** (INTERNAL) | the entry must not look "externally installed", or it is dropped again |
+| 3 | `External Extensions\<id>.json` next to `brave.exe` | Chromium *verifies* non-webstore extensions against a declaration **outside** the profile on every start |
+
+Part 3 is the one that is easy to miss, and the reason `<root>\Extensions` works but IDM / Avast /
+Yandex did not. Chromium asks an ExternalProvider whether each non-webstore extension is still
+declared by:
+
+```
+HKLM\SOFTWARE\BraveSoftware\Brave\Extensions\<id>     (what the vendor's installer writes)
+HKCU\SOFTWARE\BraveSoftware\Brave\Extensions\<id>
+<brave dir>\external_extensions.json
+<brave dir>\External Extensions\<id>.json             <- we write this one
+```
+
+The vendor's copy lives in `Program Files` or the registry, so it does **not** travel with a
+portable folder. On the next PC no declaration is found, and the extension is uninstalled - folder
+and entry together, no reset popup. We therefore write our own declaration inside the package
+(`ExternalExtensionDeclarations`, default true), reusing the entry's `update_url`. Chromium merges
+that directory, so a declaration written by a real installer on this PC is never touched, and ours
+is withdrawn only when nothing external is left - removing an extension on purpose still works.
+
 Restoring is automatic:
 
 1. **before Brave starts**, the launcher repairs anything the vault has and the profile does not
-   (folders first, then the registry entry);
+   (folders first, then the registry entry) and re-writes the declarations;
 2. the restored entry is **normalised** - `location` 1 (INTERNAL), `from_webstore` false - because an
    entry that still looks "externally installed" is removed again at startup when the installer is
    not on this PC. That normalisation is what actually breaks the loop;
 3. **after Brave exits**, a hidden helper (`-Action postexit`, one per session, pid in
    `data\.bof-watchdog.pid`) repairs again and re-snapshots, so whatever Brave dropped during the
    session is back before the next start and anything installed during it is captured.
+
+`Brave.bat --status` shows the counts (`on disk`, `registered`, `declared`), and `--fixext` reports
+whether the declarations were written, withdrawn, or had nothing to do.
 
 The helper is handed the **exact pid** of the browser the launcher started, and it ends when that
 process ends. It has to be, because the obvious implementation is wrong: waiting for "no process
