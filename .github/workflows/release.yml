@@ -74,16 +74,29 @@ jobs:
             $v = $newest.Version
             $skip = ''
 
-            # Skip the whole build when this tag is already published.
+            # Skip the build when this tag is already published FROM THIS
+            # COMMIT. The version alone is not enough: `latest` only asks Brave
+            # what the newest Origin is, so a code change (a new loader, a fix
+            # in src\) would otherwise never produce a new package until Brave
+            # happened to ship a release. The release body records the commit
+            # it was built from, so that is what we compare.
             # $GITHUB_REPOSITORY (owner/repo) instead of a hard-coded owner, so
             # a fork of this repo checks its OWN releases instead of 6zev's.
             $headers = @{ 'User-Agent' = 'BraveOriginFree-CI'; 'Accept' = 'application/vnd.github+json' }
+            $builtFrom = "<!-- built-from:$env:GITHUB_SHA -->"
             $exists = $false
             try {
-              $tags = (Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100" -UseBasicParsing -Headers $headers).Content | ConvertFrom-Json
-              if ($tags | Where-Object { $_.tag_name -eq "v$v" }) { $exists = $true }
+              $rels = (Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100" -UseBasicParsing -Headers $headers).Content | ConvertFrom-Json
+              $same = @($rels | Where-Object { $_.tag_name -eq "v$v" })
+              if (@($same).Count -gt 0) {
+                # No stamp (older release) counts as "not from this commit", so
+                # the first run after this change rebuilds once and new releases
+                # carry the stamp from then on.
+                if (@($same)[0].body -match [regex]::Escape($builtFrom)) { $exists = $true }
+              }
             } catch { $exists = $false }
             if ($exists) { $skip = 'true' }
+            else { Write-Host "v$v exists for a different commit (or not at all) - rebuilding." }
           }
 
           echo "Resolved version: v$v (skip=$skip)"
@@ -127,11 +140,12 @@ jobs:
           # ships empty (and with a README, so the folder survives zip/extract
           # and the user can see what belongs there), and an unpacked extension
           # dropped into it is auto-loaded and travels with the package.
+          # NB: a single line, not a here-string - a `@'...'@` block would
+          # dedent below this YAML `run: |` block and break the whole workflow.
           New-Item -ItemType Directory -Path "$relDir\Extensions" -Force | Out-Null
-          Set-Content -Path "$relDir\Extensions\README.txt" -Encoding UTF8 -Value @'
-Drop unpacked extensions here (one folder per extension, containing manifest.json).
-They are loaded automatically on start and travel with this folder - no install step.
-'@
+          $extNote = 'Drop unpacked extensions here (one folder each, containing manifest.json). ' +
+                     'They are loaded automatically on start and travel with this folder - no install step.'
+          Set-Content -Path "$relDir\Extensions\README.txt" -Encoding UTF8 -Value $extNote
 
           # Record the bundled version so CheckUpdate.bat reports accurately
           Set-Content -Path "$relDir\version.txt" -Value $v -Encoding ASCII -NoNewline
@@ -224,15 +238,20 @@ They are loaded automatically on start and travel with this folder - no install 
             - All extras disabled (Rewards, Wallet, Leo AI, News, VPN, Tor)
             - Portable - no install, no admin, all paths relative to the folder
             - `Policies.bat` stops "Brave reset these settings" after the folder moves
+            - `Extensions\` holds unpacked extensions; the loader auto-loads them, so
+              they follow the folder to another PC instead of needing a reinstall
 
             1. Download the ZIP
             2. Extract anywhere (other drive / USB stick / other PC is fine)
             3. Run install.bat (first time) or Brave.bat (any time)
 
-            Single launcher: `run.bat` and `Launch.bat` were merged into
-            `Brave.bat`; both old names still forward to it.
+            `Brave.bat` is the only entry point and doubles as the shortcut - no
+            `.lnk` is generated, so a moved folder cannot leave one behind. The old
+            `run.bat` / `Launch.bat` names were removed, not kept as shims.
 
             Updating later: run CheckUpdate.bat and it installs the newest build.
             Shields lists missing: run FixShields.bat and pick 3.
             Settings keep resetting: run Policies.bat and pick 2.
+
+            <!-- built-from:${{ github.sha }} -->
           files: ${{ steps.build.outputs.package }}
