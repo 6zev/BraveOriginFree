@@ -56,14 +56,18 @@ $root = Split-Path -Parent $PSScriptRoot
 $failed = 0
 $checked = 0
 
-# PS7-only syntax that 5.1's tokenizer chokes on. The parser below is the real
-# gate; these give a clearer message than "Unexpected token".
-$ps7Patterns = @(
-    @{ Name = 'null-coalescing assignment  ??='; Rx = '\?\?=' }
-    @{ Name = 'null-coalescing operator       ??'; Rx = '\?\?' }
-    @{ Name = 'null-conditional access        ?.'; Rx = '\?\.[A-Za-z_(\[]' }
-    @{ Name = 'ternary conditional            ? :'; Rx = '[^?]\?[^?.:]*[^?:]\s:\s' }
-)
+# PS7-only operators, looked for in the TOKEN stream rather than by regex: the
+# tokenizer already knows what a comment or a string literal is, so an operator
+# named inside documentation (this file mentions one) cannot trip the gate.
+#
+# Only ?? and ??= are listed. 5.1 has no token kind for ?. (PS7 lexes `$o?.P`
+# as Variable+Dot) and the ternary is a QuestionMark/Colon pair, where a bare ?
+# is a legal 5.1 wildcard character that must not be flagged. Both of those are
+# still caught - by the 5.1 parse above, which is the authoritative check.
+$ps7TokenText = @{
+    'QuestionQuestion'       = 'null-coalescing operator      ??'
+    'QuestionQuestionEquals' = 'null-coalescing assignment    ??='
+}
 
 foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -Filter *.ps1 -File)) {
     $checked++
@@ -72,9 +76,11 @@ foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -Filter *.ps1 -File))
     $tokens = $null; $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors) | Out-Null
 
+    $rel = $f.FullName.Replace($root, '.')
+
     if ($errors -and $errors.Count -gt 0) {
         $failed++
-        Write-Host ("[x] {0}" -f $f.FullName.Replace($root, '.')) -ForegroundColor Red
+        Write-Host ("[x] {0}" -f $rel) -ForegroundColor Red
         foreach ($e in $errors) {
             Write-Host ("      {0}:{1}  {2}" -f $e.Extent.StartLineNumber, $e.Extent.StartColumnNumber, $e.Message) -ForegroundColor Red
         }
@@ -82,26 +88,19 @@ foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -Filter *.ps1 -File))
         continue
     }
 
-    # 2) extra hint for known PS7-only operators, in case the parser recovered.
-    # Strip comments and single/double-quoted strings first, or the operator
-    # names in explanatory comments (e.g. "has no ?? operator") trip the gate.
-    $line = 0
-    foreach ($raw in @(Get-Content -LiteralPath $f.FullName)) {
-        $line++
-        $code = $raw -replace '<#.*?#>', ' ' -replace '#.*$', ''
-        $code = $code -replace "'[^']*'", "''" -replace '"[^"]*"', '""'
-        foreach ($p in $ps7Patterns) {
-            if ($code -match $p.Rx) {
-                $failed++
-                Write-Host ("[x] {0}:{1}  {2} - not available in PowerShell 5.1" -f `
-                    $f.FullName.Replace($root, '.'), $line, $p.Name) -ForegroundColor Red
-                Write-Host ("      {0}" -f $code.Trim()) -ForegroundColor DarkRed
-                break
-            }
-        }
+    # 2) name the operator precisely, using tokens so comments/strings stay out.
+    $named = 0
+    foreach ($tok in $tokens) {
+        $label = $ps7TokenText[[string]$tok.Kind]
+        if (-not $label) { continue }
+        $named++
+        Write-Host ("[x] {0}:{1}:{2}  {3} - not available in PowerShell 5.1" -f `
+            $rel, $tok.Extent.StartLineNumber, $tok.Extent.StartColumnNumber, $label) -ForegroundColor Red
     }
+    if ($named -gt 0) { $failed++; continue }
+
     if (-not $Quiet) {
-        Write-Host ("[O] {0}" -f $f.FullName.Replace($root, '.')) -ForegroundColor Green
+        Write-Host ("[O] {0}" -f $rel) -ForegroundColor Green
     }
 }
 
