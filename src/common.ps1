@@ -406,6 +406,12 @@ function Get-BofDefaults {
         # extension: those are removed at startup when the installing program is
         # not on this PC, which is exactly the IDM loop.
         NormalizeRestoredExtensions   = $true
+        # Write our OWN external-extension declaration next to brave.exe
+        # (External Extensions\<id>.json), so an extension that installs itself
+        # (IDM / Avast / Yandex) has a re-install source that travels with the
+        # folder. Without it, Brave finds no declaration on the other PC and
+        # uninstalls the extension even when its files were restored.
+        ExternalExtensionDeclarations = $true
         # Repair + snapshot again after Brave exits, so the next start already
         # has the extensions back without the user running anything.
         KeepExtensionsAutoRepair      = $true
@@ -438,9 +444,18 @@ function Get-BofDefaults {
         ExtraLoadExtensions           = @()
     }
 
-    if ($d) {
-        foreach ($k in @($d.PSObject.Properties.Name)) {
-            if ($result.Contains($k)) { $result[$k] = $d.$k }
+    # Merge only what config\defaults.json actually overrides.
+    #
+    # Careful with StrictMode 2.0: an EMPTY json object ({}) parses to a
+    # PSCustomObject that exposes no properties at all, and reading
+    # $d.PSObject.Properties.Name then throws
+    #   "The property 'Name' cannot be found on this object."
+    # which kills the launcher before the browser starts - for a config file
+    # that is merely empty, not wrong. Go through the safe helpers instead.
+    if (Test-BofObject $d) {
+        foreach ($prop in @($d.PSObject.Properties)) {
+            $k = [string]$prop.Name
+            if ($result.Contains($k)) { $result[$k] = $prop.Value }
         }
     }
     return [pscustomobject]$result
@@ -813,6 +828,7 @@ function Set-BofProfileSeed {
         CookieKey      = ''
         CookieDb       = ''
         Extensions     = ''
+        ExternalDeclarations = ''
         Seeded         = $false
         ActivationOk   = $false
         MasterPrefs    = $null
@@ -898,7 +914,16 @@ function Set-BofProfileSeed {
         if ($report.Extensions -eq 'healed' -and -not $Quiet) {
             Write-Host '[O] Re-registered extensions that were dropped from the profile.' -ForegroundColor Green
         }
+        # Snapshot first, so the declarations below see what this machine has.
         $null = Save-BofExtensionSnapshot -RootDir $p.RootDir
+        # Then declare the self-installing ones next to brave.exe. Restoring
+        # files+entry is not enough for IDM/Avast/Yandex: Chromium drops any
+        # non-webstore extension whose ExternalProvider finds no declaration,
+        # and the vendor's declaration does not travel with a portable folder.
+        $report.ExternalDeclarations = Sync-BofExternalExtensionDeclarations -RootDir $p.RootDir
+        if ($report.ExternalDeclarations -eq 'written' -and -not $Quiet) {
+            Write-Host '[O] Re-declared externally installed extensions (they would be uninstalled otherwise).' -ForegroundColor Green
+        }
     }
 
     # Keep the cookie-state flag consistent with --no-protocol-handler-intent.
@@ -2131,6 +2156,118 @@ function Repair-BofExtensionRegistry {
     Write-BofJsonFile -Path $p.Preferences -Data $prefs -Depth 60
     if (@($filesRestored).Count -gt 0) { return 'healed+files' }
     return 'healed'
+}
+
+function Get-BofExternalExtensionDir {
+    <#
+      <root>\External Extensions - Chromium reads <id>.json from here (next to
+      brave.exe's folder, i.e. the "external extensions" search path) and treats
+      each file as an install request for that extension.
+    #>
+    param([string]$RootDir)
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    return (Join-Path $p.RootDir 'External Extensions')
+}
+
+function Sync-BofExternalExtensionDeclarations {
+    <#
+      'disabled' / 'ok' / 'written' / 'cleaned'
+
+      An extension that installs ITSELF (IDM integration, Avast, Yandex) is not
+      just a folder and a pref entry: on every start Chromium asks an
+      ExternalProvider whether each non-webstore extension is still declared by
+      *something outside the profile* -
+
+          HKLM/HKCU\SOFTWARE\BraveSoftware\Brave\Extensions\<id>
+          <brave dir>\external_extensions.json
+          <brave dir>\External Extensions\<id>.json      <- this one
+
+      On a PC where the vendor's installer never ran, none of those exist, so
+      Chromium concludes "the program that installed this is gone" and uninstalls
+      it - deleting BOTH the folder and the settings entry, with no reset popup.
+      Restoring the files therefore is not enough on its own: the declaration has
+      to come back too, or the extension is removed again on the next start.
+
+      Writing our own copy inside the package gives those extensions a
+      re-install source that travels with the folder. Chromium merges every
+      <id>.json in this directory, so a declaration we did not write (a real
+      vendor installer running on this PC) is left alone.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.ExternalExtensionDeclarations) { return 'disabled' }
+
+    $declDir = Get-BofExternalExtensionDir -RootDir $p.RootDir
+    $manifestPath = Join-Path $declDir '.bof-managed.json'
+
+    # Which ids should be declared? The vault is the source of truth: it holds
+    # the extensions this machine has actually seen, including the ones Brave
+    # dropped during a session.
+    $vaultFile = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
+    $wanted = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $vaultFile) {
+        $snap = Read-BofJson -Path $vaultFile
+        $settings = Get-BofProp -InputObject $snap -Name 'settings'
+        if (Test-BofObject $settings) {
+            foreach ($prop in @($settings.PSObject.Properties)) {
+                $entry = $prop.Value
+                $location = Get-BofProp -InputObject $entry -Name 'location'
+                $updateUrl = Get-BofProp -InputObject $entry -Name 'update_url'
+                # Only the self-installing flavours need a declaration: a
+                # location-1 entry is internal and already survives on its own.
+                if ($null -eq $location -or [int]$location -eq 1) { continue }
+                if ([string]::IsNullOrWhiteSpace([string]$prop.Name)) { continue }
+                $wanted.Add([string]$prop.Name)
+            }
+        }
+    }
+
+    # What did WE write last time? Tracked so a declaration can be withdrawn
+    # when its extension is gone for good (uninstalled on purpose).
+    $previously = @()
+    if (Test-Path -LiteralPath $manifestPath) {
+        $prev = Read-BofJson -Path $manifestPath
+        foreach ($id in @(Get-BofProp -InputObject $prev -Name 'ids' -Default @())) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$id)) { $previously += [string]$id }
+        }
+    }
+
+    $changed = $false
+    if ($wanted.Count -gt 0) {
+        if (-not (Test-Path -LiteralPath $declDir)) { New-Item -ItemType Directory -Path $declDir -Force | Out-Null }
+        foreach ($id in $wanted) {
+            $file = Join-Path $declDir "$id.json"
+            if (Test-Path -LiteralPath $file) { continue }
+            # Chromium only needs the id and an update_url it can reinstall
+            # from; the webstore endpoint is the sane default when the entry
+            # does not carry a better one.
+            $entry = Get-BofProp -InputObject (Get-BofProp -InputObject (Get-BofProp -InputObject (Read-BofJson -Path $vaultFile) -Name 'settings') -Name $id) -Name 'update_url'
+            $url = if (-not [string]::IsNullOrWhiteSpace([string]$entry)) { [string]$entry }
+                   else { 'https://clients2.google.com/service/update2/crx' }
+            Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
+                external_update_url = $url
+            }) -Depth 5
+            $changed = $true
+        }
+        Write-BofJsonFile -Path $manifestPath -Data ([pscustomobject]@{
+            ids      = @($wanted)
+            saved_at = (Get-Date).ToString('o')
+        }) -Depth 5
+        return 'written'
+    }
+
+    # Nothing to declare: withdraw only what we wrote. A stray .json here would
+    # make Chromium reinstall an extension the user removed on purpose.
+    $removed = 0
+    foreach ($id in $previously) {
+        $file = Join-Path $declDir "$id.json"
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; $removed++ }
+    }
+    if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue }
+    if ($removed -gt 0) { return 'cleaned' }
+    return 'ok'
 }
 
 function Invoke-BofTamperTrackedPrefs {

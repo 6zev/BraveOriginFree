@@ -48,6 +48,14 @@ $fixtures = @(
     @{ Name = 'show_home_button already set'; State = '{"browser":{"show_home_button":true}}'; BrowserHomeButton = $true }
 )
 
+# config\defaults.json shapes that must not kill the launcher. An EMPTY json
+# object parses to a PSCustomObject with no properties, and reading
+# $d.PSObject.Properties.Name then throws
+#   "The property 'Name' cannot be found on this object."
+# which is the same StrictMode 2.0 class as the Local State crash this file
+# exists for - only it is triggered by a config file being empty, not wrong.
+$configFixtures = @('{}', '{"ResetGuard":true}', '{"WholeConfigIsIgnored":1}', 'null', '[]', '{"ResetGuard":false}')
+
 $fail = 0
 $pass = 0
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('bof-strict-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
@@ -132,6 +140,32 @@ try {
             Write-Result $false ("{0} -> {1}" -f $fx.Name, $detail)
         }
         if ($Verbose2 -and $ok) { Write-Result $true $fx.Name }
+    }
+
+    # --- config\defaults.json shapes --------------------------------------
+    foreach ($cfgText in $configFixtures) {
+        $root = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+        $cfgDir = Join-Path $root 'config'
+        New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $cfgDir 'defaults.json'), $cfgText,
+            (New-Object System.Text.UTF8Encoding($false)))
+
+        $ok = $true
+        $detail = ''
+        try {
+            $d = Get-BofDefaults -RootDir $root
+            # The built-in defaults must survive an empty/partial file.
+            if ($d.PortableExtensions -ne $true -or [string]::IsNullOrEmpty($d.ChromePlusRepo)) {
+                $ok = $false; $detail = 'built-in defaults were lost'
+            }
+        } catch {
+            $ok = $false; $detail = $_.Exception.Message
+        }
+
+        if ($ok) { $pass++ } else {
+            $fail++
+            Write-Result $false ("config '{0}' -> {1}" -f $cfgText, $detail)
+        }
     }
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

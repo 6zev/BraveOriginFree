@@ -205,6 +205,12 @@ function Show-BofStatus {
         }
     }
     Write-Host ("   on disk        {0}  registered {1}" -f $exState.OnDiskCount, $exState.RegisteredCount) -ForegroundColor Gray
+    $declDir = Get-BofExternalExtensionDir -RootDir $P.RootDir
+    $declCount = 0
+    if (Test-Path -LiteralPath $declDir) {
+        $declCount = @(Get-ChildItem -LiteralPath $declDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
+    }
+    Write-Host ("   declared       {0}  (External Extensions\, for self-installing modules)" -f $declCount) -ForegroundColor Gray
     # The watcher is a background powershell.exe that outlives the launcher, so
     # "why is something still holding this folder?" has to be answerable here.
     $watchPid = Get-BofWatchdogPid -RootDir $P.RootDir
@@ -487,6 +493,7 @@ function Invoke-BofPostExitRepair {
         $null = Wait-BofBrowserGone -BrowserPid $BrowserPid
         $null = Repair-BofExtensionRegistry -RootDir $P.RootDir
         $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
+        $null = Sync-BofExternalExtensionDeclarations -RootDir $P.RootDir
         $null = Save-BofCryptKeyVault -RootDir $P.RootDir
         $null = Save-BofCookieDbSnapshot -RootDir $P.RootDir
     } catch {
@@ -510,10 +517,17 @@ function Invoke-BofFixExtensions {
     $before = Get-BofExtensionState -RootDir $P.RootDir
     $result = Repair-BofExtensionRegistry -RootDir $P.RootDir
     $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
+    $decl = Sync-BofExternalExtensionDeclarations -RootDir $P.RootDir
     $after = Get-BofExtensionState -RootDir $P.RootDir
 
     Write-Host ("   on disk  {0} -> {1}" -f $before.OnDiskCount, $after.OnDiskCount) -ForegroundColor Gray
     Write-Host ("   registry {0} -> {1}" -f $before.RegisteredCount, $after.RegisteredCount) -ForegroundColor Gray
+    Write-Host ("   declared {0}" -f $(switch ($decl) {
+        'written'  { 'yes (External Extensions\ - they survive the next start)' }
+        'cleaned'  { 'withdrawn (no self-installed extension left to declare)' }
+        'disabled' { 'off (ExternalExtensionDeclarations = false)' }
+        default    { 'nothing to declare' }
+    })) -ForegroundColor Gray
     switch ($result) {
         'healed+files'     { Write-Host '[O] Restored the extension folders and their registry entries.' -ForegroundColor Green }
         'healed'           { Write-Host '[O] Restored the registry entries (folders were still on disk).' -ForegroundColor Green }
@@ -522,9 +536,12 @@ function Invoke-BofFixExtensions {
         default            { Write-Host '[~] Nothing to repair - disk and registry agree.' -ForegroundColor Gray }
     }
     Write-Host ''
-    Write-Host '    Some modules (IDM integration, ...) are installed by their own' -ForegroundColor Gray
-    Write-Host '    installer per PC. If the folder is gone for good, run that installer' -ForegroundColor Gray
-    Write-Host '    once on this machine; the vault then keeps it for the next move.' -ForegroundColor Gray
+    Write-Host '    A module that installs itself (IDM integration, Avast, Yandex) needs' -ForegroundColor Gray
+    Write-Host '    three things, and it is removed again if any is missing: the files,' -ForegroundColor Gray
+    Write-Host '    its Preferences entry, and a declaration next to brave.exe' -ForegroundColor Gray
+    Write-Host '    (External Extensions\). All three are now handled automatically.' -ForegroundColor Gray
+    Write-Host '    A module that was never snapshotted on this PC still has to be' -ForegroundColor Gray
+    Write-Host '    installed once by its own installer; the vault keeps it from then on.' -ForegroundColor Gray
     Write-Host ''
     return 0
 }

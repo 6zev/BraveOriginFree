@@ -458,6 +458,46 @@ try {
     $sig = [regex]::Match($src, '(?s)function Wait-BofBrowserGone.*?\$TimeoutSec = (\d+)')
     Check ($sig.Success -and [int]$sig.Groups[1].Value -le 3600) 'watcher default timeout is bounded (<= 1h)' ('got ' + $(if ($sig.Success) { $sig.Groups[1].Value } else { '?' }))
 
+    # --- external-extension declarations ------------------------------------
+    # Reported: <root>\Extensions survives a move, but modules that install
+    # THEMSELVES (IDM / Avast / Yandex) do not. Restoring files+entry is not
+    # enough: Chromium asks an ExternalProvider whether a non-webstore extension
+    # is still declared, and the vendor's declaration does not travel with a
+    # portable folder. We now write our own next to brave.exe.
+    $dxRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+    New-Item -ItemType Directory -Path (Join-Path $dxRoot 'config') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dxRoot 'config/defaults.json'), '{}', (New-Object System.Text.UTF8Encoding($false)))
+    $dxVault = Get-BofVaultDir -RootDir $dxRoot
+    New-Item -ItemType Directory -Path $dxVault -Force | Out-Null
+    $dxVaultFile = Join-Path $dxVault 'extensions.json'
+    $enc = New-Object System.Text.UTF8Encoding($false)
+
+    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'ok') 'no vault -> nothing declared' 'declared anyway'
+
+    $externalId = 'ngpampappnmepgilojfohadhhmbhlaek'
+    $internalId = 'abcdefghijklmnopabcdefghijklmnop'
+    [System.IO.File]::WriteAllText($dxVaultFile, ('{"settings":{"' + $externalId + '":{"location":3,"from_webstore":false,"update_url":"https://example.invalid/idm/crx"},"' + $internalId + '":{"location":1,"from_webstore":false}}}'), $enc)
+    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'written') 'external entry -> declaration written' 'not written'
+
+    $dxDir = Get-BofExternalExtensionDir -RootDir $dxRoot
+    Check (Test-Path -LiteralPath (Join-Path $dxDir "$externalId.json")) 'declaration file named after the id' 'file missing'
+    Check (-not (Test-Path -LiteralPath (Join-Path $dxDir "$internalId.json"))) 'internal (location 1) extension is NOT declared' 'declared an internal one'
+    $declText = Get-Content -LiteralPath (Join-Path $dxDir "$externalId.json") -Raw
+    Check ($declText -match 'external_update_url') 'declaration carries external_update_url' 'wrong shape'
+    Check ($declText -match [regex]::Escape('https://example.invalid/idm/crx')) 'declaration reuses the entry update_url' 'update_url lost'
+
+    # A vendor declaration we did not write must be left alone.
+    $foreign = Join-Path $dxDir 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json'
+    [System.IO.File]::WriteAllText($foreign, '{"external_update_url":"https://vendor.invalid/crx"}', $enc)
+    $null = Sync-BofExternalExtensionDeclarations -RootDir $dxRoot
+    Check (Test-Path -LiteralPath $foreign) 'a vendor declaration is never removed' 'we deleted a foreign file'
+
+    # Once nothing external is left, only OUR declaration is withdrawn.
+    [System.IO.File]::WriteAllText($dxVaultFile, ('{"settings":{"' + $internalId + '":{"location":1,"from_webstore":false}}}'), $enc)
+    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'cleaned') 'internal-only vault -> declaration withdrawn' 'not cleaned'
+    Check (-not (Test-Path -LiteralPath (Join-Path $dxDir "$externalId.json"))) 'withdrawn declaration file is gone' 'file left behind'
+    Check (Test-Path -LiteralPath $foreign) 'withdrawing leaves the vendor file alone' 'removed a foreign file'
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
