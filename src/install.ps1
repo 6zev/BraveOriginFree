@@ -165,18 +165,20 @@ if (-not $needDownload) {
     Write-Ok ("brave.exe v{0} in place." -f $target.Version)
 }
 
-# --- Portable layer: Chrome++ ----------------------------------------------
+# --- Portable layer: chrome-next-mini loader --------------------------------
 
-# chrome++.ini owns data_dir / cache_dir from here on; the launcher only falls
-# back to --user-data-dir when the loader is missing. Same model as
-# helium_browser_portable, minus the vendor-specific folder names.
+# chrome++.ini owns data_dir / cache_dir / extensions_dir from here on; the
+# launcher only falls back to --user-data-dir when the loader is missing. Same
+# model as helium_browser_portable, minus the vendor-specific folder names.
+# The loader is chrome-next-mini (bibicadotnet): its extensions_dir is what
+# makes <root>\Extensions travel with the folder.
 if ((Get-BofDefaults).UseChromePlus) {
-    Write-Step 'Installing the Chrome++ portable loader...'
+    Write-Step 'Installing the portable loader (chrome-next-mini)...'
     try {
         $tag = Install-BofChromePlus -RootDir $P.RootDir
-        Write-Ok ("Chrome++ {0} installed (bin\version.dll + bin\chrome++.ini)." -f $tag)
+        Write-Ok ("Portable loader {0} installed (bin\version.dll + bin\chrome++.ini)." -f $tag)
     } catch {
-        Write-Warn3 ("Chrome++ not installed: {0}" -f $_.Exception.Message)
+        Write-Warn3 ("Portable loader not installed: {0}" -f $_.Exception.Message)
         Write-Warn3 'The launcher will fall back to --user-data-dir; retry later with Brave.bat --chromeplus'
     }
 } else {

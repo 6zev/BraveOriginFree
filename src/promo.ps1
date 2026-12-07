@@ -20,7 +20,12 @@ param(
   [switch]$List
 )
 
-$RepoUrl = "https://github.com/thesajidalam/BraveOriginFree"
+# Repo identity comes from src\common.ps1 (Get-BofRepoInfo), never from a
+# literal here: the promo text used to advertise the upstream fork's owner in
+# this repo's own download links.
+. (Join-Path $PSScriptRoot 'common.ps1')
+$RepoInfo   = Get-BofRepoInfo
+$RepoUrl    = $RepoInfo.Url
 $ReleaseUrl = "$RepoUrl/releases"
 
 $messages = @{
@@ -112,7 +117,7 @@ Key details:
 - Fully portable, no installation required
 - MIT License
 
-https://github.com/thesajidalam/BraveOriginFree
+$RepoUrl
 
 #OpenSource #Privacy #Brave #Windows #FreeSoftware
 "@

@@ -5,12 +5,12 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6.svg)]()
 [![Brave Origin](https://img.shields.io/badge/Brave%20Origin-Latest-FB542B.svg)](https://github.com/brave/brave-browser/releases)
-[![GitHub stars](https://img.shields.io/github/stars/thesajidalam/BraveOriginFree?style=social)](https://github.com/thesajidalam/BraveOriginFree/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/thesajidalam/BraveOriginFree)](https://github.com/thesajidalam/BraveOriginFree/releases)
+[![GitHub stars](https://img.shields.io/github/stars/6zev/BraveOriginFree?style=social)](https://github.com/6zev/BraveOriginFree/stargazers)
+[![GitHub release](https://img.shields.io/github/v/release/6zev/BraveOriginFree)](https://github.com/6zev/BraveOriginFree/releases)
 
 **Brave Origin costs $60 on Windows. On Linux it's free. This fixes that.**
 
-[Download Latest](https://github.com/thesajidalam/BraveOriginFree/releases/latest) • [Live Demo](https://braveorigin.vercel.app) • [Report Bug](https://github.com/thesajidalam/BraveOriginFree/issues/new?template=bug_report.yml) • [Request Feature](https://github.com/thesajidalam/BraveOriginFree/issues/new?template=feature_request.yml)
+[Download Latest](https://github.com/6zev/BraveOriginFree/releases/latest) • [Live Demo](https://braveorigin.vercel.app) • [Report Bug](https://github.com/6zev/BraveOriginFree/issues/new?template=bug_report.yml) • [Request Feature](https://github.com/6zev/BraveOriginFree/issues/new?template=feature_request.yml)
 
 </div>
 
@@ -20,8 +20,9 @@
 
 - 🧩 **One launcher, one flag set** - `run.bat` / `Launch.bat` / `Launcher.bat` were the same job
   with three names (and, historically, two different flag lists). They are now a single
-  `Brave.bat`; copies left on disk by an older install still work, because they only forward to
-  `src\bof.ps1`.
+  `Brave.bat`, which also *is* the shortcut (no `.lnk` is generated, so a moved folder cannot
+  leave one pointing at the old path).
+- 🧲 **Portable extensions** - the loader is now [`chrome-next-mini`](https://github.com/bibicadotnet/chrome-next-mini), whose `extensions_dir` auto-loads every unpacked extension in `<root>\Extensions`. An extension that installs itself (IDM's integration module, say) now follows the folder to another PC instead of needing a reinstall there. See [Portable extensions](#portable-extensions-rootextensions).
 - 📁 **No hard-coded paths** - every script asks `src\common.ps1` for the layout (`bin\`, `data\`, `config\`). Copy the folder to another drive, USB stick or PC and nothing breaks.
 - 🚫 **"Brave reset these settings" fixed** - new reset guard + `Policies.bat`: Default Search Engine, extensions, pinned tabs and *Show home button* survive a machine/folder change instead of being wiped as "changed from outside of Brave".
 - 🛡️ **Shields filter lists fixed** - Removed `--disable-component-update`, the flag that stopped Brave from downloading the default Shields lists. New `FixShields.bat` to diagnose and repair.
@@ -43,7 +44,7 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 ## 🚀 Quick Start
 
 ### Installation (First Time)
-1. [Download the latest release](https://github.com/thesajidalam/BraveOriginFree/releases/latest) or clone this repo
+1. [Download the latest release](https://github.com/6zev/BraveOriginFree/releases/latest) or clone this repo
 2. Extract the folder to any location (Works on USB drives too!)
 3. Double-click `install.bat`
 4. Done! A desktop shortcut will be created
@@ -51,7 +52,7 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 ### Nothing to set up: the package is already activated
 
 The release ZIP ships `data\Local State` (`purchase_validated`), a pre-generated
-`data\master_preferences`, and Chrome++ (`bin\version.dll` + `bin\chrome++.ini` whose
+`data\master_preferences`, and the portable loader (`bin\version.dll` + `bin\chrome++.ini` whose
 `command_line` carries the full switch set). So **double-clicking `bin\brave.exe` directly opens
 an activated Brave Origin using the profile in `data\`** - no `.bat`, no first-run wizard, no
 system profile. The `.bat` launchers remain the recommended path because they add the reset guard,
@@ -77,11 +78,11 @@ tools\Policies.bat       registry settings policies
 tools\MakeDefault.bat    register as the default browser
 ```
 
-### Older names
+### Entry points and older names
 - **Launcher:** double-click `Brave.bat` (the only launcher; one code path, one flag set)
 - **Diagnostics:** `Brave.bat --status` -> paths, activation, reset guard, active policies
-- **Desktop Shortcut:** "Brave Origin Free"
-- `run.bat` / `Launch.bat` still exist as 3-line shims that forward to `Brave.bat`, so shortcuts created by older versions keep working
+- **Desktop Shortcut:** none is created - `Brave.bat` *is* the shortcut (pin it to the taskbar or Start)
+- `run.bat` / `Launch.bat` are **gone**, not shims: `tools\test-layout.ps1` now asserts they do not exist at the root, and the release ZIP never shipped them. A shortcut that still points at one of those names has to be re-pointed at `Brave.bat`.
 
 ### Settings keep resetting? (portable, moved to another PC)
 Run `Policies.bat` -> **2**. See [Why does Brave say "these settings were changed from outside of Brave"?](#why-does-brave-say-these-settings-were-changed-from-outside-of-brave)
@@ -132,9 +133,9 @@ The check is entirely local — no Brave servers contacted for validation.
 2. copy the launchers, `src\`, `config\` next to it,
 3. run `src\bof.ps1 -Action seed` inside the staged folder → `data\master_preferences` is
    generated (and the runner-specific `.bof-path` / `.bof-machine` / `.bof-vault` are removed again),
-4. `src\bof.ps1 -Action packageloader` → downloads Chrome++ into `bin\` and writes
-   `chrome++.ini` with `data_dir=..\data`, `cache_dir=..\data\cache` and
-   `command_line=<Get-BofFlags -ForLoader>`,
+4. `src\bof.ps1 -Action packageloader` → downloads the loader into `bin\` and writes
+   `chrome++.ini` with `data_dir=..\data`, `cache_dir=..\data\cache`,
+   `extensions_dir=..\Extensions` and `command_line=<Get-BofFlags -ForLoader>`,
 5. sanity-check that `bin\brave.exe`, `bin\version.dll`, `bin\chrome++.ini`,
    `data\Local State` and `data\master_preferences` all exist, then zip.
 
@@ -177,7 +178,7 @@ from outside" and resets the lot.
 Four things in this repo handle it:
 
 1. **One flag set, and the profile is owned by the loader.** `bin\chrome++.ini` sets
-   `data_dir` / `cache_dir` (Chrome++ is installed by `install.bat` / `Brave.bat --chromeplus`),
+   `data_dir` / `cache_dir` / `extensions_dir` (installed by `install.bat` / `Brave.bat --chromeplus`),
    and `src\common.ps1` -> `Get-BofFlags` keeps only the behaviour switches:
    `--disable-machine-id` (stops Brave deriving the pref-hash key from the machine) and
    `ResetTamperedDefaultSearchEngine` appended to `--disable-features` (the DSE bubble).
@@ -210,7 +211,12 @@ Everything the guard uses is configurable in **`config\defaults.json`**:
   "DisableMachineId": true,
   "DisableTamperedDseReset": true,
   "RebaselineOnMachineChange": false,
-  "DisableEncryptionWin": false
+  "DisableEncryptionWin": false,
+  "UseChromePlus": true,
+  "ChromePlusRepo": "bibicadotnet/chrome-next-mini",
+  "PortableExtensions": true,
+  "LoadSelectedExtensions": true,
+  "ExtraLoadExtensions": []
 }
 ```
 
@@ -303,38 +309,81 @@ both are reported by `Brave.bat --resetdiag`:
 > extension that was already dropped before that cannot be re-registered from a
 > snapshot - install it once more, and it will survive the next round trip.
 
-### Chrome++ loader (optional, `Brave.bat --chromeplus`)
+### Portable loader: chrome-next-mini (optional, `Brave.bat --chromeplus`)
 
-[Chrome++ Next](https://github.com/Bush2021/chrome_plus) is a `version.dll` that is loaded next to
-`brave.exe` and owns the portable data directory from inside the process, so the launcher no longer
-has to flash a console window and shortcuts/file associations work without a `.bat` wrapper. This
-repo can install it for you:
+The loader is [`chrome-next-mini`](https://github.com/bibicadotnet/chrome-next-mini) - a minimal
+fork of [Chrome++ Next](https://github.com/Bush2021/chrome_plus). It is a `version.dll` loaded next
+to `brave.exe` that owns the portable layout from inside the process, so the launcher no longer has
+to flash a console window and shortcuts/file associations work without a `.bat` wrapper:
 
 ```
-Brave.bat --chromeplus      # downloads the newest Chrome++ release, drops version.dll in bin\
-                               # and writes bin\chrome++.ini
+Brave.bat --chromeplus      # downloads the newest chrome-next-mini release, drops version.dll
+                               # in bin\ and writes bin\chrome++.ini
 ```
 
-The generated `bin\chrome++.ini` is deliberately conservative:
+**Why the fork and not upstream** - one key, and it is the whole point: the fork adds
+`extensions_dir`, so every unpacked extension in `<root>\Extensions` is auto-loaded and travels
+with the folder. Upstream `Bush2021/chrome_plus` has no such key. Point `ChromePlusRepo` back at
+`Bush2021/chrome_plus` in `config\defaults.json` if you prefer vanilla Chrome++ - the installer
+handles both asset layouts (the fork ships one `.zip`, upstream ships a multi-arch `.7z`) - and you
+simply lose the portable-extensions feature.
+
+The generated `bin\chrome++.ini` carries only the six keys this loader understands:
 
 ```ini
 data_dir=%app%\..\data          ; same profile the launcher uses
 cache_dir=%app%\..\data\cache
-command_line=                   ; our flag set stays in Get-BofFlags
+extensions_dir=%app%\..\Extensions   ; the fork's feature: auto-load unpacked extensions
+command_line=                   ; the bare-exe switch set (Get-BofFlags -ForLoader)
 ignore_policies=0               ; 1 would silently disable the policy half of the reset guard
-suppress_false_upgrade_notification=1
+policy_key=                     ; MUST stay empty - see below
 ```
+
+> **`policy_key` must stay empty.** The fork defaults it to `Portable`, which makes it redirect
+> every policy read from `Policies\BraveSoftware\Brave` to
+> `Policies\BraveSoftware\Brave_Portable`. The reset guard writes the unsuffixed key, so a
+> non-empty value silently disconnects the registry half of the guard. `Brave.bat --status` prints
+> a warning if it is ever set, and the release workflow refuses to package such an ini.
 
 `CheckUpdate.bat` reinstalls it after replacing `bin\` when `UseChromePlus` is true.
 
-What it does **not** do: Chrome++ is a loader. It has no effect on `os_crypt` (the DPAPI-bound
-cookie key), on the tracked-preference MACs behind "Brave reset these settings", or on the
-extension registry - those are the problems solved by `--disable-machine-id`, the policy layer and
-the per-machine vault above. Think of it as a nicer way to start the same browser, not as a fix.
+What it does **not** do: the loader has no effect on `os_crypt` (the DPAPI-bound cookie key), on
+the tracked-preference MACs behind "Brave reset these settings", or on the extension **registry** -
+those are the problems solved by `--disable-machine-id`, the policy layer and the per-machine vault
+above. Think of it as a nicer way to start the same browser, if the profile must move between PCs.
 
 > The DLL is GPL-3.0 and is downloaded at install time, never bundled in this MIT-licensed repo.
-> Chrome++ targets Google Chrome; it currently works with the Brave Origin build shipped here, but
-> if a start fails, delete `bin\version.dll` and the launcher is back to the plain path.
+> It targets Chromium browsers generally; it currently works with the Brave Origin build shipped
+> here, but if a start fails, delete `bin\version.dll` and the launcher is back to the plain path.
+
+### Portable extensions (`<root>\Extensions`)
+
+This is the answer to *"a hand-installed extension does not follow me to the other PC"*, and it is
+a different mechanism from the vault above:
+
+| | what it fixes | how |
+|---|---|---|
+| per-machine vault | the extension Brave **deleted** on this PC | restores files + pref entry from `data\.bof-vault\` |
+| `Extensions\` (this section) | an extension that was **never installed** on the other PC | the loader auto-loads the folder, so nothing has to be installed |
+
+How to use it:
+
+1. close the browser;
+2. copy the unpacked extension folder (the one with `manifest.json`) into `<root>\Extensions\`;
+3. start `Brave.bat` - it is loaded, no `chrome://extensions` step.
+
+`Brave.bat --status` lists what it found. Two limits worth knowing:
+
+* an extension loaded this way and **without** a `"key"` in its `manifest.json` gets an ID derived
+  from its absolute path, so a moved folder can lose its ID and stored data. Add a `key` (the
+  `--pack-extension` route, or the `.mini-key` mechanism the fork implements) if that matters;
+* the fork's own source marks that manifest-key injection as *not verified on a real
+  Windows/Edge build*. Treat the ID-stability half as unproven until you have moved a folder
+  yourself and confirmed the ID held.
+
+Switches (both default `true`): `PortableExtensions` turns the folder on, `LoadSelectedExtensions`
+also passes it as `--load-extension` on the live command line (which is what covers the
+no-loader fallback and anything outside `Extensions\`, e.g. `ExtraLoadExtensions`).
 
 ### An extension keeps disappearing (IDM integration and friends)
 
@@ -391,7 +440,7 @@ The old launchers passed `--disable-component-update` and pointed at a fresh `--
 
 ---
 
-## 🧱 Portable layer: Chrome++ owns the profile
+## 🧱 Portable layer: the loader owns the profile
 
 Layout, deliberately close to
 [helium_browser_portable](https://github.com/hoangxg4/helium_browser_portable):
@@ -399,11 +448,11 @@ Layout, deliberately close to
 ```
 BraveOriginFree/
 ├── Brave.bat            start (thin: resolves %~dp0, calls src\bof.ps1)
-├── run.bat / Launch.bat    compatibility shims -> Brave.bat
 ├── bin/                    the browser folder (Helium\ in helium portable)
 │   ├── brave.exe
-│   ├── version.dll         Chrome++ loader
-│   └── chrome++.ini        data_dir / cache_dir / command_line live here
+│   ├── version.dll         portable loader (chrome-next-mini)
+│   └── chrome++.ini        data_dir / cache_dir / extensions_dir / command_line
+├── Extensions/             unpacked extensions, auto-loaded and carried along
 ├── data/                   profile (Data\ in helium portable)
 │   ├── Local State, Default\ ...
 │   └── cache/              cache (Cache\ in helium portable)
@@ -415,14 +464,14 @@ Why the profile is configured from `bin\chrome++.ini` instead of patching the co
 
 * the `.bat` no longer has to carry paths, so a shortcut, a file association or a
   "open with" all behave the same as a double-click;
-* Chrome++ applies `data_dir` **inside** the browser process, before the profile is opened, so
+* the loader applies `data_dir` **inside** the browser process, before the profile is opened, so
   there is no window where Brave could fall back to `%LOCALAPPDATA%`;
 * one ini is also the place to turn on tab/hotkey niceties without touching the launcher.
 
 `src\common.ps1` still validates the result: `--status` prints `profile owner`, and
 `Get-BofFlags -NoLoader` reproduces the fallback command line for diagnostics.
 
-> Chrome++ is not the reset guard, and it is not the activation. Those stay in
+> The loader is not the reset guard, and it is not the activation. Those stay in
 > `src\common.ps1` (Local State merge, policy, seeding, per-machine vault). The loader only
 > decides *where the profile lives* and *how the browser is started*.
 
@@ -467,9 +516,9 @@ Every `.bat` is a 10-line wrapper. They hold no paths, no flags, no JSON: they c
 
 We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-- [Report a Bug](https://github.com/thesajidalam/BraveOriginFree/issues/new?template=bug_report.yml)
-- [Request a Feature](https://github.com/thesajidalam/BraveOriginFree/issues/new?template=feature_request.yml)
-- [Submit a Pull Request](https://github.com/thesajidalam/BraveOriginFree/pulls)
+- [Report a Bug](https://github.com/6zev/BraveOriginFree/issues/new?template=bug_report.yml)
+- [Request a Feature](https://github.com/6zev/BraveOriginFree/issues/new?template=feature_request.yml)
+- [Submit a Pull Request](https://github.com/6zev/BraveOriginFree/pulls)
 
 ---
 

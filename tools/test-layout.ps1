@@ -125,6 +125,67 @@ $defaults = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $root 'config') 
             ConvertFrom-Json
 Check ($null -ne $defaults) 'config\defaults.json parses' 'invalid JSON'
 
+# ---- 8. no stale entry-point name --------------------------------------
+# The launcher was renamed Launcher.bat -> Brave.bat. The rename landed in the
+# code long before it landed in every document around it, so the files a user
+# actually reads carry a guard: nothing may tell anyone to run `Launcher.bat`
+# / `run.bat` / `Launch.bat`, and the docs may not claim those shims exist.
+# CHANGELOG.md is excluded on purpose - its Changed / Fixed (previous) history
+# is *about* the rename and has to be allowed to name the old files.
+# What must not survive: `Launcher.bat` presented as the thing to run or click.
+# The rename itself is history and has to stay sayable ("the old Launcher.bat
+# renamed"), so a bare mention is fine - a command, a switch or a "use X" is
+# not. Each pattern below is a real shape that was shipped.
+$stalePatterns = @(
+    @{ Rx = '`\s*Launcher\.bat\s+--';                  What = 'offers Launcher.bat <switch>' }
+    @{ Rx = '(?i)\buse\s+`?Launcher\.bat';             What = 'tells the user to use Launcher.bat' }
+    @{ Rx = '(?i)\brun\s+`?Launcher\.bat';             What = 'tells the user to run Launcher.bat' }
+    @{ Rx = '(?i)double-click\s+`?Launcher\.bat';      What = 'tells the user to double-click Launcher.bat' }
+)
+$staleDocFiles = @('README.md', 'index.html', 'config\defaults.json', 'config\policies.json')
+foreach ($rel in $staleDocFiles) {
+    $path = Join-Path $root $rel
+    if (-not (Test-Path -LiteralPath $path)) { continue }
+    $text = Get-RawText $path
+    foreach ($pat in $stalePatterns) {
+        Check (-not ($text -match $pat.Rx)) ("{0} does not {1}" -f $rel, $pat.What) 'stale entry-point name'
+    }
+}
+
+# The docs may not claim the removed compatibility shims still exist: the
+# root must stay one launcher, and test-layout above asserts they are gone.
+$readme = Get-RawText (Join-Path $root 'README.md')
+Check (-not ($readme -match '(?i)shims?\s+that\s+forward')) 'README does not claim run.bat/Launch.bat shims exist' 'stale shim claim'
+
+# ---- 9. repo identity lives in exactly one place ------------------------
+# src\common.ps1 declares the owner and Get-BofRepoInfo hands it out; scripts
+# must ask it instead of spelling the owner out. This is the check that was
+# missing when update.ps1, release.yml and the promo text each carried their
+# own copy and drifted.
+$repoOwner = '6zev'
+$identityChecks = @('src\update.ps1', 'src\promo.ps1', 'src\bof.ps1', 'src\install.ps1')
+foreach ($rel in $identityChecks) {
+    $path = Join-Path $root $rel
+    if (-not (Test-Path -LiteralPath $path)) { continue }
+    $text = Get-RawText $path
+    Check (-not ($text -match [regex]::Escape($repoOwner))) ("{0} does not hard-code the repo owner" -f $rel) 'hard-coded owner'
+}
+$commonText = Get-RawText (Join-Path $root 'src\common.ps1')
+Check ($commonText -match 'BofRepoOwner') 'src\common.ps1 declares the repo owner' 'no BofRepoOwner constant'
+Check ($commonText -match 'function Get-BofRepoInfo') 'src\common.ps1 exposes Get-BofRepoInfo' 'resolver missing'
+
+# ---- 10. loader identity ------------------------------------------------
+# The loader moved from Bush2021/chrome_plus to bibicadotnet/chrome-next-mini
+# for extensions_dir. Code must default to the fork; upstream may only be
+# named as documentation/provenance, never as the configured default.
+$defaultsText = Get-RawText (Join-Path $root 'config\defaults.json')
+Check ($defaultsText -match 'chrome-next-mini') 'config\defaults.json defaults to chrome-next-mini' 'fork not selected'
+Check ($commonText -match "ChromePlusRepo\s*=\s*'bibicadotnet/chrome-next-mini'") 'src\common.ps1 defaults ChromePlusRepo to the fork' 'wrong default repo'
+# A hard-coded "Portable" policy_key would detach the reset guard's policy
+# layer; only an empty value may be written into the generated ini.
+Check ($commonText -match "'policy_key='") 'generated ini writes an empty policy_key' 'policy_key not forced empty'
+Check (-not ($commonText -match "'policy_key=Portable'")) 'generated ini never writes policy_key=Portable' 'policy_key=Portable would break the guard'
+
 Write-Host ''
 Write-Host ("Layout checks: {0} passed, {1} failed." -f $pass, $fail) -ForegroundColor Cyan
 exit $(if ($fail -gt 0) { 1 } else { 0 })

@@ -18,8 +18,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $P         = Get-BofPathHere
-$OwnRepo   = '6zev/BraveOriginFree'
-$ApiBase   = "https://api.github.com/repos/$OwnRepo"
+# Owner/repo is NOT spelled out here: src\common.ps1 owns that identity (and
+# asks the git remote when there is one), so a fork or a mirror updates itself.
+$Repo      = Get-BofRepoInfo -RootDir $P.RootDir
+$ApiBase   = $Repo.ApiBase
 $BraveApi  = 'https://api.github.com/repos/brave/brave-browser'
 
 # Files a package refreshes inside an existing install (root-relative).
@@ -210,13 +212,13 @@ try {
     Set-Content -LiteralPath $P.VersionFile -Value $latest -Encoding ASCII -NoNewline
     Write-Ok ("Updated to v{0}" -f $latest)
 
-    # bin\ was just replaced, and the Chrome++ loader lived in it.
+    # bin\ was just replaced, and the portable loader lived in it.
     if ((Get-BofDefaults).UseChromePlus) {
         try {
             $null = Install-BofChromePlus -RootDir $P.RootDir
-            Write-Info 'Chrome++ loader reinstalled next to the new brave.exe.'
+            Write-Info 'Portable loader reinstalled next to the new brave.exe.'
         } catch {
-            Write-Warn2 ("Chrome++ not reinstalled: {0} (run Brave.bat --chromeplus)" -f $_.Exception.Message)
+            Write-Warn2 ("Portable loader not reinstalled: {0} (run Brave.bat --chromeplus)" -f $_.Exception.Message)
         }
     }
 } catch {

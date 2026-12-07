@@ -75,10 +75,12 @@ jobs:
             $skip = ''
 
             # Skip the whole build when this tag is already published.
+            # $GITHUB_REPOSITORY (owner/repo) instead of a hard-coded owner, so
+            # a fork of this repo checks its OWN releases instead of 6zev's.
             $headers = @{ 'User-Agent' = 'BraveOriginFree-CI'; 'Accept' = 'application/vnd.github+json' }
             $exists = $false
             try {
-              $tags = (Invoke-WebRequest 'https://api.github.com/repos/6zev/BraveOriginFree/releases?per_page=100' -UseBasicParsing -Headers $headers).Content | ConvertFrom-Json
+              $tags = (Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100" -UseBasicParsing -Headers $headers).Content | ConvertFrom-Json
               if ($tags | Where-Object { $_.tag_name -eq "v$v" }) { $exists = $true }
             } catch { $exists = $false }
             if ($exists) { $skip = 'true' }
@@ -113,13 +115,23 @@ jobs:
           $relDir = "BraveOriginFree-v$v"
           New-Item -ItemType Directory -Path $relDir -Force | Out-Null
 
-          # Every launcher/updater script a user needs. Brave.bat is the
-          # only launcher; run.bat / Launch.bat ship as compatibility shims.
-          # Keep the package root readable: one launcher, one shortcut slot,
-          # and the folders. Everything else is maintenance and lives in tools\.
+          # Every launcher/updater script a user needs. Brave.bat is the ONLY
+          # launcher (run.bat / Launch.bat were removed, not shimmed - see
+          # tools\test-layout.ps1). Keep the package root readable: one
+          # launcher and the folders; maintenance lives in tools\.
           $files = @('Brave.bat','README.md','LICENSE','CHANGELOG.md')
           foreach ($f in $files) { if (Test-Path $f) { Copy-Item $f -Destination $relDir -Force } }
           Copy-Item config, profile, src, tools, bin -Destination $relDir -Recurse -Force
+
+          # Extensions\: the folder the loader's extensions_dir points at. It
+          # ships empty (and with a README, so the folder survives zip/extract
+          # and the user can see what belongs there), and an unpacked extension
+          # dropped into it is auto-loaded and travels with the package.
+          New-Item -ItemType Directory -Path "$relDir\Extensions" -Force | Out-Null
+          Set-Content -Path "$relDir\Extensions\README.txt" -Encoding UTF8 -Value @'
+Drop unpacked extensions here (one folder per extension, containing manifest.json).
+They are loaded automatically on start and travel with this folder - no install step.
+'@
 
           # Record the bundled version so CheckUpdate.bat reports accurately
           Set-Content -Path "$relDir\version.txt" -Value $v -Encoding ASCII -NoNewline
@@ -144,17 +156,33 @@ jobs:
           Get-ChildItem -LiteralPath $relDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
-          # Chrome++ inside the package: a bare double-click of bin\brave.exe then
-          # reads data\ (data_dir from the ini) and gets the full switch set from
+          # The portable loader inside the package: a bare double-click of
+          # bin\brave.exe then reads data\ (data_dir from the ini), auto-loads
+          # Extensions\ (extensions_dir) and gets the full switch set from
           # command_line - i.e. Origin is already activated, no .bat involved.
           & pwsh -NoProfile -File (Join-Path $relDir 'src\bof.ps1') -Action packageloader
-          if ($LASTEXITCODE -ne 0) { throw 'packaging the Chrome++ loader failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'packaging the portable loader failed' }
+
+          # The generated ini must keep the two load-bearing keys: extensions_dir
+          # (the fork-specific one that makes Extensions\ follow the folder) and
+          # an EMPTY policy_key (a non-empty value silently redirects policy
+          # reads to Brave_<value> and detaches the reset guard's policy layer).
+          $iniText = Get-Content -LiteralPath (Join-Path $relDir 'bin\chrome++.ini') -Raw
+          if ($iniText -notmatch '(?m)^\s*extensions_dir\s*=\s*\S') {
+            throw 'chrome++.ini has no extensions_dir - portable extensions would not load'
+          }
+          if ($iniText -match '(?m)^\s*policy_key\s*=\s*\S') {
+            throw 'chrome++.ini sets a non-empty policy_key - it would redirect policy reads away from Brave and break the reset guard'
+          }
+          if ($iniText -match 'Bush2021') {
+            Write-Host 'warning: chrome++.ini still mentions the upstream project; the loader is chrome-next-mini'
+          }
 
           # GPL-3.0: ship the licence of the bundled DLL next to it.
           try {
-            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Bush2021/chrome_plus/main/LICENSE' `
+            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/bibicadotnet/chrome-next-mini/main/LICENSE' `
               -OutFile (Join-Path $relDir 'bin\chrome++-LICENSE.txt') -UseBasicParsing -TimeoutSec 30
-          } catch { Write-Host 'warning: could not fetch the Chrome++ licence' }
+          } catch { Write-Host 'warning: could not fetch the loader licence' }
 
           # A shipped .lnk would carry the runner's absolute path.
           if (@(Get-ChildItem -LiteralPath $relDir -Filter '*.lnk' -File -ErrorAction SilentlyContinue).Count -gt 0) {
@@ -166,6 +194,7 @@ jobs:
           foreach ($req in @('Brave.bat','src\common.ps1','src\bof.ps1','src\install.ps1','config\defaults.json',
                             'tools\install.bat','tools\CheckUpdate.bat','tools\Policies.bat',
                             'bin\brave.exe','bin\version.dll','bin\chrome++.ini',
+                            'Extensions\README.txt',
                             'data\Local State','data\master_preferences')) {
             if (-not (Test-Path (Join-Path $relDir $req))) { throw "package is missing $req" }
           }

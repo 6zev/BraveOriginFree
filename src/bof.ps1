@@ -25,8 +25,10 @@
   untamper    put the original Preferences back
   rebaseline  drop Secure Preferences so Chromium re-stamps the pref MACs
               instead of resetting DSE / homepage / pinned tabs / extensions
-  chromeplus  report / install the Chrome++ loader (version.dll + ini).
-              Loader only: it does not change cookies or the pref MACs.
+  chromeplus  report / install the portable loader (chrome-next-mini:
+              bin\version.dll + bin\chrome++.ini). Loader only: it does not
+              change cookies or the pref MACs - but its extensions_dir is what
+              makes <root>\Extensions follow the folder across machines.
   fixext      put back extensions Brave dropped (files + registry entry) from
               this machine's vault - for externally installed modules such as
               the IDM integration, which lose their folder as well as the pref
@@ -84,7 +86,7 @@ function Show-BofHelp {
     Write-Host '  Brave.bat --resetdiag    why "Brave reset these settings" happens'
     Write-Host '  Brave.bat --tamper       force that dialog (test the guard)'
     Write-Host '  Brave.bat --untamper     restore Preferences after --tamper'
-    Write-Host '  Brave.bat --chromeplus   install Chrome++ (no console flash)'
+    Write-Host '  Brave.bat --chromeplus   install the portable loader (no console flash)'
     Write-Host '  Brave.bat --fixext       reinstall dropped extensions from the vault'
     Write-Host '  Brave.bat --rebaseline   drop the pref-MAC baseline'
     Write-Host ''
@@ -168,8 +170,32 @@ function Show-BofStatus {
     Write-Host ' Loader' -ForegroundColor Cyan
     $cpState = Get-BofChromePlusState -RootDir $P.RootDir
     $byLoader = Test-BofPortableByLoader
-    Write-Host ("   Chrome++       {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Brave.bat --chromeplus)' })) -ForegroundColor Gray
+    Write-Host ("   loader         {0}" -f $(if ($cpState.Active) { 'active (version.dll + chrome++.ini)' } elseif ($cpState.DllOk) { 'dll present, ini missing -> run --chromeplus' } else { 'not installed (Brave.bat --chromeplus)' })) -ForegroundColor Gray
     Write-Host ("   profile owner  {0}" -f $(if ($byLoader) { 'chrome++.ini (data_dir/cache_dir)' } else { 'command line (--user-data-dir fallback)' })) -ForegroundColor Gray
+    # policy_key is load-bearing: a non-empty value makes the loader redirect
+    # policy reads to ...\Brave_<value>, which would silently detach the
+    # registry half of the reset guard.
+    if ($cpState.Active) {
+        $iniText = Get-Content -LiteralPath $cpState.Ini -Raw -ErrorAction SilentlyContinue
+        $pk = [regex]::Match([string]$iniText, '(?im)^\s*policy_key\s*=\s*(?<v>.*)$')
+        $pkValue = if ($pk.Success) { $pk.Groups['v'].Value.Trim() } else { '<absent>' }
+        if ($pkValue) {
+            Write-Host ("   [!] policy_key = {0} - policy reads are redirected to Brave_{0}, so the reset guard's policies are ignored. Set it empty." -f $pkValue) -ForegroundColor Yellow
+        } else {
+            Write-Host '   policy_key     empty (policy layer intact)' -ForegroundColor Gray
+        }
+    }
+    Write-Host ''
+    Write-Host ' Extensions' -ForegroundColor Cyan
+    $portableExt = @(Get-BofPortableExtension -RootDir $P.RootDir)
+    $exState = Get-BofExtensionState -RootDir $P.RootDir
+    Write-Host ("   Extensions\    {0}" -f $(if (Test-Path -LiteralPath $P.ExtDir) { ('{0} folder(s) auto-loaded by the loader' -f @($portableExt).Count) } else { 'absent (created on the first --chromeplus seed)' })) -ForegroundColor Gray
+    if (@($portableExt).Count -gt 0) {
+        foreach ($dir in @($portableExt)) {
+            Write-Host ("                  {0}" -f (Split-Path -Parent $dir | Split-Path -Leaf)) -ForegroundColor DarkGray
+        }
+    }
+    Write-Host ("   on disk        {0}  registered {1}" -f $exState.OnDiskCount, $exState.RegisteredCount) -ForegroundColor Gray
     Write-Host ''
     Write-Host ' Reset guard baseline' -ForegroundColor Cyan
     $tp = Get-BofTrackedPrefState -RootDir $P.RootDir
@@ -342,7 +368,7 @@ function Invoke-BofTamper {
 function Invoke-BofChromePlus {
     param([switch]$CheckOnly)
 
-    Show-BofBanner 'Chrome++ loader'
+    Show-BofBanner 'Portable loader (chrome-next-mini)'
     $state = Get-BofChromePlusState -RootDir $P.RootDir
     Write-Host ("   version.dll    {0}" -f $(if ($state.DllOk) { 'present' } else { 'missing' })) -ForegroundColor Gray
     Write-Host ("   chrome++.ini   {0}" -f $(if ($state.IniOk) { 'present' } else { 'missing' })) -ForegroundColor Gray
@@ -351,12 +377,13 @@ function Invoke-BofChromePlus {
 
     try {
         $tag = Install-BofChromePlus -RootDir $P.RootDir
-        Write-Host ("[O] Chrome++ {0} installed next to brave.exe." -f $tag) -ForegroundColor Green
-        Write-Host '    chrome++.ini: data_dir=..\data, cache_dir=..\data\cache, ignore_policies=0' -ForegroundColor Gray
+        Write-Host ("[O] Portable loader {0} installed next to brave.exe." -f $tag) -ForegroundColor Green
+        Write-Host '    chrome++.ini: data_dir=..\data, cache_dir=..\data\cache, extensions_dir=..\Extensions' -ForegroundColor Gray
+        Write-Host '                  ignore_policies=0 (keep the policy layer), policy_key empty (keep the guard)' -ForegroundColor Gray
         Write-Host '    Re-run this after a Brave update (bin\ is replaced).' -ForegroundColor Gray
     } catch {
         Write-Host ("[x] {0}" -f $_.Exception.Message) -ForegroundColor Red
-        Write-Host '    Manual: newest .7z from https://github.com/Bush2021/chrome_plus/releases' -ForegroundColor Gray
+        Write-Host '    Manual: newest release from https://github.com/bibicadotnet/chrome-next-mini/releases' -ForegroundColor Gray
         Write-Host ('    -> copy version.dll into {0}, then run this again for the ini.' -f $P.BinDir) -ForegroundColor Gray
         return 1
     }
@@ -376,7 +403,7 @@ function Invoke-BofPackageLoader {
     $flags = Get-BofFlags -RootDir $P.RootDir -ForLoader
     if (-not $SkipDownload) {
         $tag = Install-BofChromePlus -RootDir $P.RootDir
-        Write-Host ("[O] Chrome++ {0} staged in bin\." -f $tag) -ForegroundColor Green
+        Write-Host ("[O] Portable loader {0} staged in bin\." -f $tag) -ForegroundColor Green
     }
     $ini = New-BofChromePlusIni -RootDir $P.RootDir -CommandLine $flags
     Write-Host ("[O] {0}" -f $ini) -ForegroundColor Green

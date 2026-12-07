@@ -359,6 +359,59 @@ try {
     Check ($copiedBig -eq 0) 'oversized extension is skipped' ('copied ' + $copiedBig)
     Remove-Item -LiteralPath $bigDir -Recurse -Force
 
+    # --- portable Extensions\ folder (chrome-next-mini extensions_dir) -------
+    # The loader auto-loads every extension folder under <root>\Extensions.
+    # Discovery has to accept the flat layout and the versioned one, ignore
+    # folders without a manifest, and survive a missing Extensions\ entirely.
+    $pxRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+    New-Item -ItemType Directory -Path $pxRoot -Force | Out-Null
+
+    Check (@(Get-BofPortableExtension -RootDir $pxRoot).Count -eq 0) 'no Extensions dir -> nothing discovered' 'found something'
+    Check ((Get-BofLoadExtensionFlag -RootDir $pxRoot) -eq '') 'no extensions -> empty load-extension flag' 'flag emitted anyway'
+
+    $extDir = Join-Path $pxRoot 'Extensions'
+    $flat = Join-Path $extDir 'IDM_Integration'
+    New-Item -ItemType Directory -Path $flat -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $flat 'manifest.json'), '{"name":"IDM","manifest_version":3,"version":"6.42"}', (New-Object System.Text.UTF8Encoding($false)))
+
+    $verBase = Join-Path $extDir 'Versioned_One'
+    $verInner = Join-Path $verBase '1.2.3'
+    New-Item -ItemType Directory -Path $verInner -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $verInner 'manifest.json'), '{"name":"V","manifest_version":3,"version":"1.2.3"}', (New-Object System.Text.UTF8Encoding($false)))
+
+    $junk = Join-Path $extDir 'Not_An_Extension'
+    New-Item -ItemType Directory -Path $junk -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $junk 'readme.txt'), 'no manifest here', (New-Object System.Text.UTF8Encoding($false)))
+
+    $found = @(Get-BofPortableExtension -RootDir $pxRoot)
+    Check ($found.Count -eq 2) 'flat + versioned extension discovered, junk ignored' ('count ' + $found.Count)
+    Check ($found -contains $flat) 'flat extension resolved to its own folder' 'flat missing'
+    Check ($found -contains $verInner) 'versioned extension resolved to the manifest folder' 'versioned missing'
+
+    $flag = Get-BofLoadExtensionFlag -RootDir $pxRoot
+    Check ($flag.StartsWith('--load-extension=')) 'load-extension flag has the switch prefix' ('got: ' + $flag)
+    Check ($flag -match [regex]::Escape($flat)) 'flag carries the flat extension path' 'flat path absent'
+    Check ($flag -notmatch 'Not_An_Extension') 'flag excludes the manifest-less folder' 'junk leaked in'
+
+    # The flag must reach the live command line, and must NOT be baked into the
+    # shipped ini (an absolute path there would pin the package to one machine).
+    $live = Get-BofFlags -RootDir $pxRoot -NoLoader
+    Check ($live -match '--load-extension=') 'live command line carries --load-extension' 'missing from live flags'
+    $ship = Get-BofFlags -RootDir $pxRoot -ForLoader
+    Check ($ship -notmatch '--load-extension') 'shipped ini form has no absolute --load-extension' 'absolute path baked into the package'
+    Check ($ship -notmatch [regex]::Escape($pxRoot)) 'shipped ini form leaks no machine path' 'machine path in shipped flags'
+
+    # The generated ini must carry extensions_dir and an EMPTY policy_key.
+    $iniPath = New-BofChromePlusIni -RootDir $pxRoot -CommandLine '--no-first-run'
+    $iniText = Get-Content -LiteralPath $iniPath -Raw
+    Check ($iniText -match '(?m)^\s*extensions_dir=\S') 'generated ini sets extensions_dir' 'extensions_dir missing'
+    Check ($iniText -match '(?m)^\s*policy_key=\s*$') 'generated ini leaves policy_key empty' 'policy_key would detach the policy layer'
+    Check ($iniText -notmatch '(?m)^\s*(win32k|managed_updates|suppress_false_upgrade_notification)\s*=') 'generated ini has no upstream-only keys' 'upstream keys present'
+    # Provenance in a comment is fine; what must not appear is an upstream-only
+    # KEY, or a repo/URL pointing downloads at the old project.
+    Check ($iniText -notmatch '(?m)^\s*\[tabs\]|^\s*\[keymapping\]') 'generated ini has no upstream-only sections' 'upstream section present'
+    Check ($iniText -notmatch 'chrome_plus/releases') 'generated ini points at no upstream download URL' 'stale download URL'
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

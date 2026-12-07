@@ -32,6 +32,27 @@ $script:BofDisplayName   = 'Brave Origin Free'
 $script:BofProcNames     = @('brave', 'brave_proxy', 'chrome_proxy')
 $script:BofDefaultPortableFlag = 'portable'
 
+# ---------------------------------------------------------------------------
+# Repository identity - the ONE place the owner/repo is written down
+# ---------------------------------------------------------------------------
+# Everything that links to, queries or advertises this project's own repo reads
+# it from here (Add-BofRepoInfo below). It used to be copy-pasted into
+# update.ps1, release.yml, promo.ps1, README.md and index.html, which is how
+# the fork ended up advertising the upstream owner in its own download links:
+# the project is published from 6zev/BraveOriginFree (the git remote, and the
+# account the release workflow authenticates as), while 'thesajidalam' is the
+# upstream this repo was forked from.
+$script:BofRepoOwner     = '6zev'
+$script:BofRepoName      = 'BraveOriginFree'
+$script:BofRepoSlug      = "$($script:BofRepoOwner)/$($script:BofRepoName)"
+$script:BofRepoUrl       = "https://github.com/$($script:BofRepoSlug)"
+# Where the Pages site lives. Kept next to the repo fields because it is the
+# same identity, but it is a build-time constant: the published copy is fixed
+# the moment the site is generated.
+$script:BofPagesUrl      = "https://$($script:BofRepoOwner.ToLowerInvariant()).github.io/$($script:BofRepoName)"
+# Upstream project this one was forked from. NOT the owner of our releases.
+$script:BofUpstreamSlug  = 'thesajidalam/BraveOriginFree'
+
 # Activation payload written into <data>\Local State (same values Brave's
 # Linux build writes when the free option is chosen).
 $script:BofActivationJson = '{"brave":{"origin":{"purchase_validated":true}},"skus":{"state":{"67":"{\"credentials\":{\"items\":{\"6\":\"7\"}}}"}}}'
@@ -82,6 +103,10 @@ function Get-BofPath {
         ConfigDir  = (Join-Path $root 'config')
         BinDir     = $bin
         DataDir    = $data
+        # Portable extensions: <root>\Extensions (sibling of bin\ and data\).
+        # chrome-next-mini's `extensions_dir` points here, so an unpacked
+        # extension dropped in travels with the folder.
+        ExtDir     = (Join-Path $root 'Extensions')
         ProfileDir = $profileD
         Preferences = (Join-Path $profileD 'Preferences')
         NetworkDir = (Join-Path $profileD 'Network')
@@ -98,6 +123,43 @@ function Get-BofPath {
 
 # Convenience: the paths for "this" script, whatever its depth below root.
 function Get-BofPathHere { Get-BofPath -RootDir (Split-Path -Parent $PSScriptRoot) }
+
+function Get-BofRepoInfo {
+    <#
+      The single answer to "which repo is this?", so no script has to spell the
+      owner out. Prefers the real git remote (a clone/fork then follows its own
+      origin, which is what you want for a fork or a mirror), and falls back to
+      the constants at the top of this file when there is no checkout to ask
+      (a released ZIP has no .git).
+
+      Returns [pscustomobject] with Slug / Url / ApiReleases / PagesUrl.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $slug = $script:BofRepoSlug
+
+    try {
+        $gitDir = Join-Path $p.RootDir '.git'
+        if ((Test-Path -LiteralPath $gitDir) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            $url = & git -C $p.RootDir config --get remote.origin.url 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($url)) {
+                # git@github.com:owner/repo.git  |  https://github.com/owner/repo(.git)
+                $m = [regex]::Match($url.Trim(), '(?i)github\.com[:/](?<slug>[^/\s]+/[^/\s]+?)(?:\.git)?$')
+                if ($m.Success) { $slug = $m.Groups['slug'].Value }
+            }
+        }
+    } catch { }
+
+    return [pscustomobject]@{
+        Slug     = $slug
+        Url      = "https://github.com/$slug"
+        # Base API URL, without a trailing /releases: callers append the
+        # endpoint they need ("/releases?per_page=N").
+        ApiBase  = "https://api.github.com/repos/$slug"
+        PagesUrl = $script:BofPagesUrl
+    }
+}
 
 function Test-BofInstalled {
     param([string]$RootDir)
@@ -352,12 +414,28 @@ function Get-BofDefaults {
         # PC (with its own key); the file itself has to come back.
         KeepCookieDbPerMachine        = $true
         MaxCookieDbMb                 = 200
-        # Chrome++ (version.dll next to brave.exe): kills the launcher console,
-        # owns data_dir/cache_dir and appends switches from a DLL instead of a
-        # .bat. Loader only - it does not touch cookies, os_crypt or the
-        # tracked-pref MACs. Brave.bat --chromeplus installs it.
+        # Chrome++ loader (version.dll next to brave.exe): kills the launcher
+        # console, owns data_dir/cache_dir and appends switches from a DLL
+        # instead of a .bat. Loader only - it does not touch cookies, os_crypt
+        # or the tracked-pref MACs. Brave.bat --chromeplus installs it.
+        #
+        # Repo is chrome-next-mini (bibicadotnet's minimal fork), NOT upstream
+        # Bush2021/chrome_plus: the fork is the one that adds `extensions_dir`,
+        # i.e. it auto-loads unpacked extensions from a folder next to data\
+        # and keeps their ID stable across machines. Upstream has no such key.
         UseChromePlus                 = $true
-        ChromePlusRepo                = 'Bush2021/chrome_plus'
+        ChromePlusRepo                = 'bibicadotnet/chrome-next-mini'
+        # Auto-load every extension folder found under <root>\Extensions
+        # (via the loader's extensions_dir) and keep the folder in the package.
+        # This is what makes an externally-installed extension (IDM and
+        # friends) follow the portable folder to another PC instead of merely
+        # surviving on the one where it was installed.
+        PortableExtensions            = $true
+        # Belt-and-braces for extensions the loader cannot adopt: anything the
+        # user lists in config\defaults.json -> ExtraLoadExtensions is passed
+        # to Chromium as --load-extension as well.
+        LoadSelectedExtensions        = $true
+        ExtraLoadExtensions           = @()
     }
 
     if ($d) {
@@ -429,6 +507,12 @@ function Get-BofFlags {
         )
         if ($d.DisableMachineId)     { $flags += '--disable-machine-id' }
         if ($d.DisableEncryptionWin) { $flags += '--disable-encryption-win' }
+        # NO --load-extension here: this string is baked into the shipped
+        # chrome++.ini, and an absolute path would pin the package to the
+        # machine that generated it. The loader's own `extensions_dir` already
+        # auto-loads <root>\Extensions relative to brave.exe - that is what the
+        # ini is for. Absolute paths are only added on the live command line
+        # below, where the launcher knows the current location.
         foreach ($extra in @($d.ExtraFlags)) {
             if (-not [string]::IsNullOrWhiteSpace($extra)) { $flags += $extra.Trim() }
         }
@@ -467,6 +551,16 @@ function Get-BofFlags {
     # after it moves to another PC.
     if ($d.DisableMachineId)     { $flags += '--disable-machine-id' }
     if ($d.DisableEncryptionWin) { $flags += '--disable-encryption-win' }
+
+    # Portable extensions. When the loader is installed its `extensions_dir`
+    # already covers <root>\Extensions, so this is the belt to that braces -
+    # it also covers the fallback path (no loader), and it is the only way
+    # config\defaults.json -> ExtraLoadExtensions can point at a folder
+    # outside Extensions\.
+    if ($d.PortableExtensions -and $d.LoadSelectedExtensions) {
+        $loadExt = Get-BofLoadExtensionFlag -RootDir $p.RootDir
+        if ($loadExt) { $flags += ('"{0}"' -f $loadExt) }
+    }
 
     foreach ($extra in @($d.ExtraFlags)) {
         if (-not [string]::IsNullOrWhiteSpace($extra)) { $flags += $extra.Trim() }
@@ -1277,13 +1371,25 @@ function Get-BofChromePlusState {
 
 function New-BofChromePlusIni {
     <#
-      Writes bin\chrome++.ini. Paths use %app% (the folder brave.exe lives in),
-      so the package stays portable. ignore_policies stays 0 on purpose: our
-      reset guard relies on the registry policy layer.
+      Writes bin\chrome++.ini for chrome-next-mini (bibicadotnet/chrome-next-mini).
 
-      -CommandLine is what a bare brave.exe gets (the packaged release fills it
-      with Get-BofFlags -ForLoader), so double-clicking the exe behaves like
-      the launcher.
+      That loader understands exactly six [general] keys - data_dir, cache_dir,
+      extensions_dir, command_line, ignore_policies, policy_key - and nothing
+      else, so this file deliberately contains only those. Keys from the
+      upstream Bush2021/chrome_plus ini (win32k, managed_updates,
+      suppress_false_upgrade_notification, [tabs], [keymapping]) are NOT
+      written: the fork ignores them silently, and keeping them around would
+      suggest they still do something.
+
+      Paths are relative to %app% (the folder brave.exe lives in) so the
+      package stays portable; -ForLoader's flags are what a BARE brave.exe gets.
+
+      policy_key is written EMPTY on purpose, and that is load-bearing: the
+      fork defaults it to "Portable", which makes it redirect every policy read
+      from Policies\BraveSoftware\Brave to Policies\BraveSoftware\Brave_Portable
+      (RegOpenKeyExW hook, RedirectPolicySubKey). Our reset guard writes the
+      *unsuffixed* key, so a non-empty policy_key would silently disconnect the
+      policy layer from the browser. Empty suffix = no redirection.
     #>
     param(
         [string]$RootDir,
@@ -1291,26 +1397,44 @@ function New-BofChromePlusIni {
     )
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
     if (-not (Test-Path -LiteralPath $p.BinDir)) {
         New-Item -ItemType Directory -Path $p.BinDir -Force | Out-Null
     }
 
+    # data_dir/cache_dir point at this package's data\ (NOT the fork's default
+    # Data\Cache names), because the launcher, the vault and every diagnostic
+    # already treat <root>\data as the profile.
+    $extensionsDir = if ($d.PortableExtensions) { '%app%\..\Extensions' } else { 'none' }
+
     $lines = @(
         '; Generated by BraveOriginFree - see src\common.ps1 (New-BofChromePlusIni)'
-        '; Chrome++ Next by Bush2021, GPL-3.0: https://github.com/Bush2021/chrome_plus'
+        '; Loader: chrome-next-mini, GPL-3.0 - https://github.com/bibicadotnet/chrome-next-mini'
+        '; (minimal fork of Chrome++ Next by Bush2021; adds extensions_dir)'
         '[general]'
         'data_dir=%app%\..\data'
         'cache_dir=%app%\..\data\cache'
+        ('extensions_dir=' + $extensionsDir)
         ('command_line=' + $CommandLine)
-        'win32k=0'
         '; 0 = keep honouring the registry policy layer our reset guard writes'
         'ignore_policies=0'
-        'suppress_false_upgrade_notification=1'
-        'managed_updates=0'
+        '; MUST stay empty: a non-empty value redirects policy reads to'
+        '; Policies\BraveSoftware\Brave_<value> and disconnects the reset guard.'
+        'policy_key='
     )
     $ini = Join-Path $p.BinDir 'chrome++.ini'
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($ini, (($lines -join "`r`n") + "`r`n"), $utf8)
+
+    # extensions_dir must exist or the loader has nothing to scan. Best effort:
+    # a read-only location must not stop the browser from starting.
+    if ($d.PortableExtensions) {
+        try {
+            if (-not (Test-Path -LiteralPath $p.ExtDir)) {
+                New-Item -ItemType Directory -Path $p.ExtDir -Force | Out-Null
+            }
+        } catch { }
+    }
     return $ini
 }
 
@@ -1347,23 +1471,36 @@ function Expand-BofArchive {
 
 function Install-BofChromePlus {
     <#
-      Downloads the newest Chrome++ release (a .7z with version.dll for
-      x86/x64/arm64), picks the x64 dll and puts it next to brave.exe, then
-      writes chrome++.ini. Windows 10+ ships bsdtar, which reads .7z.
+      Downloads the newest chrome-next-mini release and stages it next to
+      brave.exe, then writes chrome++.ini.
+
+      Difference from upstream chrome_plus, and the reason this function takes
+      a -Repo: this fork ships ONE zip per release (edge_portable-v<ver>.zip)
+      holding a single version.dll, not the upstream .7z layout with
+      x86/x64/arm64 subfolders. The zip is preferred (Expand-Archive needs no
+      external tool); a .7z from the upstream project still unpacks through
+      Expand-BofArchive, so pointing ChromePlusRepo back at Bush2021/chrome_plus
+      keeps working.
     #>
-    param([string]$RootDir)
+    param([string]$RootDir, [string]$Repo)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $d = Get-BofDefaults -RootDir $p.RootDir
+    $slug = if ($Repo) { $Repo } else { $d.ChromePlusRepo }
 
-    Write-Host ("[~] Fetching Chrome++ from {0}..." -f $d.ChromePlusRepo) -ForegroundColor Yellow
+    Write-Host ("[~] Fetching the portable loader from {0}..." -f $slug) -ForegroundColor Yellow
     $headers = @{ 'User-Agent' = 'BraveOriginFree'; 'Accept' = 'application/vnd.github+json' }
-    $rel = (Invoke-WebRequest -Uri ("https://api.github.com/repos/{0}/releases/latest" -f $d.ChromePlusRepo) `
+    $rel = (Invoke-WebRequest -Uri ("https://api.github.com/repos/{0}/releases/latest" -f $slug) `
             -UseBasicParsing -Headers $headers -TimeoutSec 30).Content | ConvertFrom-Json
 
-    $asset = @($rel.assets) | Where-Object { $_.name -match '\.7z$' -and $_.name -match 'x86_x64|x64|arm64' } |
-             Select-Object -First 1
-    if (-not $asset) { throw 'No Chrome++ .7z asset found in the latest release.' }
+    # Prefer a plain .zip (any arch subfolder layout is handled below), fall
+    # back to the upstream .7z naming.
+    $asset = @($rel.assets) | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+    if (-not $asset) {
+        $asset = @($rel.assets) | Where-Object { $_.name -match '\.7z$' -and $_.name -match 'x86_x64|x64|arm64' } |
+                 Select-Object -First 1
+    }
+    if (-not $asset) { throw ('No loader archive found in the latest release of {0}.' -f $slug) }
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) $asset.name
     $stage = Join-Path $p.RootDir '_chromeplus.tmp'
@@ -1372,14 +1509,25 @@ function Install-BofChromePlus {
     try {
         Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing -TimeoutSec 300
 
-        $tool = Expand-BofArchive -Path $tmp -Destination $stage
-        if (-not $tool) {
-            throw ('Could not unpack {0}. Install 7-Zip, or copy version.dll manually into {1}.' -f $asset.name, $p.BinDir)
+        $unpacked = $false
+        if ($asset.name -match '\.zip$') {
+            try {
+                Expand-Archive -LiteralPath $tmp -DestinationPath $stage -Force -ErrorAction Stop
+                $unpacked = $true
+            } catch { $unpacked = $false }
         }
-        Write-Verbose ("[bof] unpacked with {0}" -f $tool)
+        if (-not $unpacked) {
+            $tool = Expand-BofArchive -Path $tmp -Destination $stage
+            if (-not $tool) {
+                throw ('Could not unpack {0}. Install 7-Zip, or copy version.dll manually into {1}.' -f $asset.name, $p.BinDir)
+            }
+            Write-Verbose ("[bof] unpacked with {0}" -f $tool)
+        }
 
         $dlls = @(Get-ChildItem -LiteralPath $stage -Recurse -Filter 'version.dll' -File -ErrorAction SilentlyContinue)
         if (@($dlls).Count -eq 0) { throw 'The archive does not contain version.dll.' }
+        # Prefer an x64 build when the archive carries several; the fork ships
+        # one DLL at the root, so the first entry is correct there.
         $pick = @($dlls | Where-Object { $_.FullName -match 'x64' }) | Select-Object -First 1
         if (-not $pick) { $pick = $dlls[0] }
 
@@ -1576,6 +1724,77 @@ function Get-BofExtensionState {
 function Get-BofExtensionSnapshotDir {
     param([string]$RootDir)
     return (Join-Path (Get-BofVaultDir -RootDir $RootDir) 'extensions')
+}
+
+function Get-BofPortableExtension {
+    <#
+      Every unpacked extension folder inside <root>\Extensions - i.e. the ones
+      chrome-next-mini auto-loads through `extensions_dir`.
+
+      A folder counts when it (or a direct child) holds a manifest.json: that
+      tolerates both a flat layout
+          Extensions\<name>\manifest.json
+      and a versioned one
+          Extensions\<name>\1.2.3\manifest.json
+      which is how some hand-unpacked archives arrive.
+
+      Returns the manifest-holding directory for each extension, the shape
+      --load-extension wants. Empty array when the folder does not exist.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $found = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $p.ExtDir) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $p.ExtDir -Directory -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName 'manifest.json')) {
+                $found.Add($dir.FullName)
+                continue
+            }
+            $inner = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -ErrorAction SilentlyContinue |
+                       Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json') })
+            if ($inner.Count -eq 1) { $found.Add($inner[0].FullName) }
+        }
+    }
+    # Typed [object[]]: a genuine array, so an EMPTY result stays empty and a
+    # one-element result is not unwrapped to a bare string. No unary comma here
+    # - wrapping the array again would make @(...) at the call site see one
+    # element (the array itself), i.e. "one extension found" when there is none.
+    return [object[]]$found.ToArray()
+}
+
+function Get-BofLoadExtensionFlag {
+    <#
+      The --load-extension switch value: the portable Extensions\ folders plus
+      anything the user listed in config\defaults.json -> ExtraLoadExtensions.
+
+      Absolute paths on purpose. The loader resolves `extensions_dir` itself,
+      but this fallback is also handed to a bare brave.exe through
+      chrome++.ini -> command_line, where a relative path would be resolved
+      against an unknown working directory.
+
+      Returns '' when there is nothing to add.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+
+    $paths = [System.Collections.Generic.List[string]]::new()
+    if ($d.PortableExtensions -and $d.LoadSelectedExtensions) {
+        foreach ($dir in @(Get-BofPortableExtension -RootDir $p.RootDir)) { $paths.Add($dir) }
+    }
+    foreach ($extra in @($d.ExtraLoadExtensions)) {
+        if ([string]::IsNullOrWhiteSpace($extra)) { continue }
+        $value = ([string]$extra).Trim().Trim('"')
+        if (-not [System.IO.Path]::IsPathRooted($value)) {
+            $value = Join-Path $p.RootDir $value
+        }
+        if (Test-Path -LiteralPath $value) { $paths.Add($value) }
+    }
+
+    if ($paths.Count -eq 0) { return '' }
+    return ('--load-extension={0}' -f ($paths.ToArray() -join ','))
 }
 
 function Copy-BofExtensionFiles {

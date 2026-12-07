@@ -1,5 +1,5 @@
 {
-  "_comment": "BraveOriginFree - the only file a user needs to edit. Applied by Launcher.bat (seed + reset guard) and by Policies.bat (registry policy).",
+  "_comment": "BraveOriginFree - the only file a user needs to edit. Applied by Brave.bat (seed + reset guard) and by Policies.bat (registry policy).",
 
   "DefaultSearchEngine": "brave",
   "DefaultSearchEngineSearchUrl": null,
@@ -30,6 +30,10 @@
   "KeepExtensionsAutoRepair": true,
   "KeepCookieDbPerMachine": true,
   "UseChromePlus": true,
+  "ChromePlusRepo": "bibicadotnet/chrome-next-mini",
+  "PortableExtensions": true,
+  "LoadSelectedExtensions": true,
+  "ExtraLoadExtensions": [],
   "DisableEncryptionWin": false,
 
   "ExtraFlags": []
