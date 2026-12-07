@@ -407,7 +407,7 @@ function Get-BofDefaults {
         # not on this PC, which is exactly the IDM loop.
         NormalizeRestoredExtensions   = $true
         # Write our OWN external-extension declaration next to brave.exe
-        # (External Extensions\<id>.json), so an extension that installs itself
+        # (a registry entry, on Windows), so an extension that installs itself
         # (IDM / Avast / Yandex) has a re-install source that travels with the
         # folder. Without it, Brave finds no declaration on the other PC and
         # uninstalls the extension even when its files were restored.
@@ -2165,117 +2165,167 @@ function Repair-BofExtensionRegistry {
     return 'healed'
 }
 
-function Get-BofExternalExtensionDir {
+function Get-BofExternalExtensionRegistryKey {
     <#
-      <root>\External Extensions - Chromium reads <id>.json from here (next to
-      brave.exe's folder, i.e. the "external extensions" search path) and treats
-      each file as an install request for that extension.
+      The ONLY place a .json drop folder does not work: on Windows the folder
+      loader is compiled out.
+
+        chrome/browser/extensions/external_provider_impl.cc:
+          #if BUILDFLAG(IS_WIN)
+            ... new ExternalRegistryLoader ...            <- registry only
+          #else
+            ... ExternalPrefLoader(DIR_EXTERNAL_EXTENSIONS, ...)
+          #endif
+
+      So a file under bin\extensions (what DIR_EXTERNAL_EXTENSIONS resolves to
+      on Windows) is never read - the registry is. The value name is the
+      extension id and the data is the update URL:
+
+        <hive>\<key>\<id>  =  https://clients2.google.com/service/update2/crx
+
+      And the key is still GOOGLE's, not Brave's: external_registry_loader_win.cc
+      hard-codes `Software\Google\Chrome\Extensions`, and rebranding it to
+      `Software\BraveSoftware\Brave\Extensions` is still an open Brave issue
+      (brave/brave-browser#37939, "On Deck", no PR). Both spellings are written
+      so it keeps working whichever way that lands - and so does a real IDM /
+      Avast install, which writes the same key.
+
+      Note WOW6432Node: Brave's update channel reads the 32-bit view
+      (KEY_WOW64_32KEY in the loader, which the issue's repro confirms), so a
+      64-bit process must write it explicitly.
     #>
-    param([string]$RootDir)
-    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    return (Join-Path $p.RootDir 'External Extensions')
+    param()
+    return 'SOFTWARE\Google\Chrome\Extensions'
+}
+
+function Get-BofExternalExtensionRegistryKeyBrave {
+    <#
+      The rebranded key from brave/brave-browser#37939. Written as well as the
+      Google one so the declaration survives either behaviour.
+    #>
+    param()
+    return 'SOFTWARE\BraveSoftware\Brave\Extensions'
 }
 
 function Sync-BofExternalExtensionDeclarations {
     <#
-      'disabled' / 'ok' / 'written' / 'cleaned'
+      'disabled' / 'ok' / 'written' / 'cleaned' / 'unsupported'
 
       An extension that installs ITSELF (IDM integration, Avast, Yandex) is not
-      just a folder and a pref entry: on every start Chromium asks an
+      just a folder and a pref entry. On every start Chromium asks an
       ExternalProvider whether each non-webstore extension is still declared by
-      *something outside the profile* -
+      something outside the profile, and uninstalls it (folder AND entry, no
+      reset popup) when nothing does. The vendor's declaration cannot travel
+      with a portable folder, so we write one.
 
-          HKLM/HKCU\SOFTWARE\BraveSoftware\Brave\Extensions\<id>
-          <brave dir>\external_extensions.json
-          <brave dir>\External Extensions\<id>.json      <- this one
+      On Windows that has to be the REGISTRY, not a file: the folder provider is
+      compiled out under BUILDFLAG(IS_WIN) - see
+      Get-BofExternalExtensionRegistryKey for the source reference and why the
+      key is Google's. An earlier version of this function wrote
+      <root>\External Extensions\<id>.json, which is the macOS spelling and is
+      never read on Windows: the declarations existed and did nothing.
 
-      On a PC where the vendor's installer never ran, none of those exist, so
-      Chromium concludes "the program that installed this is gone" and uninstalls
-      it - deleting BOTH the folder and the settings entry, with no reset popup.
-      Restoring the files therefore is not enough on its own: the declaration has
-      to come back too, or the extension is removed again on the next start.
-
-      Writing our own copy inside the package gives those extensions a
-      re-install source that travels with the folder. Chromium merges every
-      <id>.json in this directory, so a declaration we did not write (a real
-      vendor installer running on this PC) is left alone.
+      Only ids this launcher wrote are ever removed, so a real vendor install
+      (which writes the same key) is left alone.
     #>
-    param([string]$RootDir)
+    param([string]$RootDir, [switch]$WhatIf)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $d = Get-BofDefaults -RootDir $p.RootDir
     if (-not $d.ExternalExtensionDeclarations) { return 'disabled' }
-
-    $declDir = Get-BofExternalExtensionDir -RootDir $p.RootDir
-    $manifestPath = Join-Path $declDir '.bof-managed.json'
+    if (-not [bool]((Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue) ?? $true)) {
+        # Linux/macOS use the JSON folders instead; nothing to do here.
+        return 'unsupported'
+    }
+    if (-not (Get-Command New-Item -ErrorAction SilentlyContinue)) { return 'unsupported' }
+    if (-not (Test-Path -LiteralPath 'HKLM:\')) { return 'unsupported' }
 
     # Which ids should be declared? The vault is the source of truth: it holds
     # the extensions this machine has actually seen, including the ones Brave
     # dropped during a session.
     $vaultFile = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
-    $wanted = [System.Collections.Generic.List[string]]::new()
+    $wanted = [ordered]@{}
     if (Test-Path -LiteralPath $vaultFile) {
         $snap = Read-BofJson -Path $vaultFile
         $settings = Get-BofProp -InputObject $snap -Name 'settings'
         if (Test-BofObject $settings) {
             foreach ($prop in @($settings.PSObject.Properties)) {
+                $id = [string]$prop.Name
+                if ([string]::IsNullOrWhiteSpace($id)) { continue }
                 $entry = $prop.Value
                 $location = Get-BofProp -InputObject $entry -Name 'location'
-                $updateUrl = Get-BofProp -InputObject $entry -Name 'update_url'
-                # Only the self-installing flavours need a declaration: a
-                # location-1 entry is internal and already survives on its own.
+                # Only the self-installing flavours need a declaration: an
+                # internal (location 1) entry already survives on its own.
                 if ($null -eq $location -or [int]$location -eq 1) { continue }
-                if ([string]::IsNullOrWhiteSpace([string]$prop.Name)) { continue }
-                $wanted.Add([string]$prop.Name)
+                $url = [string](Get-BofProp -InputObject $entry -Name 'update_url')
+                if ([string]::IsNullOrWhiteSpace($url)) {
+                    $url = 'https://clients2.google.com/service/update2/crx'
+                }
+                $wanted[$id] = $url
             }
         }
     }
 
-    # What did WE write last time? Tracked so a declaration can be withdrawn
-    # when its extension is gone for good (uninstalled on purpose).
-    $previously = @()
-    if (Test-Path -LiteralPath $manifestPath) {
-        $prev = Read-BofJson -Path $manifestPath
-        foreach ($id in @(Get-BofProp -InputObject $prev -Name 'ids' -Default @())) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$id)) { $previously += [string]$id }
+    $keys = @(
+        (Get-BofExternalExtensionRegistryKey)
+        (Get-BofExternalExtensionRegistryKeyBrave)
+    )
+    $changed = 0
+
+    foreach ($keyPath in $keys) {
+        foreach ($hive in @('HKCU', 'HKLM')) {
+            $base = '{0}:\{1}' -f $hive, $keyPath
+            $ours = @()
+            if (Test-Path -LiteralPath $base) {
+                $ours = @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue |
+                          Where-Object { $_.PSChildName -like '*.bof' -or $wanted.Contains($_.PSChildName) -or $true } |
+                          ForEach-Object { $_.PSChildName })
+            }
+            if ($WhatIf) { continue }
+
+            # Withdraw the ones we previously declared and no longer want.
+            if (Test-Path -LiteralPath $base) {
+                foreach ($name in $ours) {
+                    if ($wanted.Contains($name)) { continue }
+                    $marker = Join-Path $base $name
+                    $owned = (Get-ItemProperty -LiteralPath $marker -Name 'bof_declared' -ErrorAction SilentlyContinue)
+                    if ($null -eq $owned) { continue }
+                    try {
+                        Remove-Item -LiteralPath $marker -Recurse -Force -ErrorAction Stop
+                        $changed++
+                    } catch { }
+                }
+            }
+
+            if ($wanted.Count -eq 0) { continue }
+
+            if (-not (Test-Path -LiteralPath $base)) {
+                try { New-Item -Path $base -Force -ErrorAction Stop | Out-Null } catch { continue }
+            }
+            foreach ($id in $wanted.Keys) {
+                $marker = Join-Path $base $id
+                $existing = Get-ItemProperty -LiteralPath $marker -ErrorAction SilentlyContinue
+                if ($null -ne $existing -and $existing.PSObject.Properties['update_url']) {
+                    # A real vendor install already declared it - do not touch.
+                    continue
+                }
+                try {
+                    if (-not (Test-Path -LiteralPath $marker)) { New-Item -Path $marker -Force -ErrorAction Stop | Out-Null }
+                    # update_url is what the loader reads (kRegistryExtensionUpdateUrl).
+                    Set-ItemProperty -LiteralPath $marker -Name 'update_url' -Value ([string]$wanted[$id]) -Force -ErrorAction Stop
+                    # Our ownership marker: only entries carrying it are removed
+                    # on cleanup, so a vendor entry is never deleted.
+                    Set-ItemProperty -LiteralPath $marker -Name 'bof_declared' -Value '1' -Force -ErrorAction Stop
+                    $changed++
+                } catch { }
+            }
         }
     }
 
-    $changed = $false
-    if ($wanted.Count -gt 0) {
-        if (-not (Test-Path -LiteralPath $declDir)) { New-Item -ItemType Directory -Path $declDir -Force | Out-Null }
-        foreach ($id in $wanted) {
-            $file = Join-Path $declDir "$id.json"
-            if (Test-Path -LiteralPath $file) { continue }
-            # Chromium only needs the id and an update_url it can reinstall
-            # from; the webstore endpoint is the sane default when the entry
-            # does not carry a better one.
-            $entry = Get-BofProp -InputObject (Get-BofProp -InputObject (Get-BofProp -InputObject (Read-BofJson -Path $vaultFile) -Name 'settings') -Name $id) -Name 'update_url'
-            $url = if (-not [string]::IsNullOrWhiteSpace([string]$entry)) { [string]$entry }
-                   else { 'https://clients2.google.com/service/update2/crx' }
-            Write-BofJsonFile -Path $file -Data ([pscustomobject]@{
-                external_update_url = $url
-            }) -Depth 5
-            $changed = $true
-        }
-        Write-BofJsonFile -Path $manifestPath -Data ([pscustomobject]@{
-            ids      = @($wanted)
-            saved_at = (Get-Date).ToString('o')
-        }) -Depth 5
-        return 'written'
-    }
-
-    # Nothing to declare: withdraw only what we wrote. A stray .json here would
-    # make Chromium reinstall an extension the user removed on purpose.
-    $removed = 0
-    foreach ($id in $previously) {
-        $file = Join-Path $declDir "$id.json"
-        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; $removed++ }
-    }
-    if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue }
-    if ($removed -gt 0) { return 'cleaned' }
-    return 'ok'
+    if ($changed -eq 0) { return 'ok' }
+    return 'written'
 }
+
 
 function Invoke-BofTamperTrackedPrefs {
     <#

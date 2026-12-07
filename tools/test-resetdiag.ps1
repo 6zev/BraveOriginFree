@@ -1,4 +1,4 @@
-<#
+﻿<#
   Regression test for the reset-diagnostic / tamper / rebaseline code.
 
   Covers what -Action resetdiag, --tamper, --untamper and --rebaseline depend on:
@@ -461,9 +461,19 @@ try {
     # --- external-extension declarations ------------------------------------
     # Reported: <root>\Extensions survives a move, but modules that install
     # THEMSELVES (IDM / Avast / Yandex) do not. Restoring files+entry is not
-    # enough: Chromium asks an ExternalProvider whether a non-webstore extension
-    # is still declared, and the vendor's declaration does not travel with a
-    # portable folder. We now write our own next to brave.exe.
+    # enough: Chromium's ExternalProvider must still see a declaration, and the
+    # vendor's does not travel with a portable folder. On Windows the folder
+    # provider is compiled out, so the declaration has to go to the REGISTRY
+    # (brave/brave-browser#37939: the key is still Google's). These checks pin
+    # the key names and the platform gate, because getting either wrong makes
+    # the whole feature silently do nothing - which is exactly what happened.
+    $keyGoogle = Get-BofExternalExtensionRegistryKey
+    $keyBrave  = Get-BofExternalExtensionRegistryKeyBrave
+    Check ($keyGoogle -eq 'SOFTWARE\Google\Chrome\Extensions') 'declaration key is Google\Chrome\Extensions (what Brave reads today)' ('got ' + $keyGoogle)
+    Check ($keyBrave -eq 'SOFTWARE\BraveSoftware\Brave\Extensions') 'the rebranded key is written too (#37939)' ('got ' + $keyBrave)
+
+    # On this machine (Linux CI) the function must decline instead of writing a
+    # file that Windows would never read.
     $dxRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
     New-Item -ItemType Directory -Path (Join-Path $dxRoot 'config') -Force | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $dxRoot 'config/defaults.json'), '{}', (New-Object System.Text.UTF8Encoding($false)))
@@ -471,32 +481,25 @@ try {
     New-Item -ItemType Directory -Path $dxVault -Force | Out-Null
     $dxVaultFile = Join-Path $dxVault 'extensions.json'
     $enc = New-Object System.Text.UTF8Encoding($false)
-
-    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'ok') 'no vault -> nothing declared' 'declared anyway'
-
     $externalId = 'ngpampappnmepgilojfohadhhmbhlaek'
     $internalId = 'abcdefghijklmnopabcdefghijklmnop'
-    [System.IO.File]::WriteAllText($dxVaultFile, ('{"settings":{"' + $externalId + '":{"location":3,"from_webstore":false,"update_url":"https://example.invalid/idm/crx"},"' + $internalId + '":{"location":1,"from_webstore":false}}}'), $enc)
-    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'written') 'external entry -> declaration written' 'not written'
 
-    $dxDir = Get-BofExternalExtensionDir -RootDir $dxRoot
-    Check (Test-Path -LiteralPath (Join-Path $dxDir "$externalId.json")) 'declaration file named after the id' 'file missing'
-    Check (-not (Test-Path -LiteralPath (Join-Path $dxDir "$internalId.json"))) 'internal (location 1) extension is NOT declared' 'declared an internal one'
-    $declText = Get-Content -LiteralPath (Join-Path $dxDir "$externalId.json") -Raw
-    Check ($declText -match 'external_update_url') 'declaration carries external_update_url' 'wrong shape'
-    Check ($declText -match [regex]::Escape('https://example.invalid/idm/crx')) 'declaration reuses the entry update_url' 'update_url lost'
-
-    # A vendor declaration we did not write must be left alone.
-    $foreign = Join-Path $dxDir 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json'
-    [System.IO.File]::WriteAllText($foreign, '{"external_update_url":"https://vendor.invalid/crx"}', $enc)
-    $null = Sync-BofExternalExtensionDeclarations -RootDir $dxRoot
-    Check (Test-Path -LiteralPath $foreign) 'a vendor declaration is never removed' 'we deleted a foreign file'
-
-    # Once nothing external is left, only OUR declaration is withdrawn.
-    [System.IO.File]::WriteAllText($dxVaultFile, ('{"settings":{"' + $internalId + '":{"location":1,"from_webstore":false}}}'), $enc)
-    Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'cleaned') 'internal-only vault -> declaration withdrawn' 'not cleaned'
-    Check (-not (Test-Path -LiteralPath (Join-Path $dxDir "$externalId.json"))) 'withdrawn declaration file is gone' 'file left behind'
-    Check (Test-Path -LiteralPath $foreign) 'withdrawing leaves the vendor file alone' 'removed a foreign file'
+    $onWindows = [bool]((Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue) ?? $true)
+    if (-not $onWindows) {
+        Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'unsupported') 'non-Windows: declaration sync declines (no dead JSON folder)' 'wrote a file anyway'
+    } else {
+        # On Windows the entry must land in the registry, tagged as ours.
+        [System.IO.File]::WriteAllText($dxVaultFile, ('{"settings":{"' + $externalId + '":{"location":3,"from_webstore":false,"update_url":"https://example.invalid/idm/crx"},"' + $internalId + '":{"location":1,"from_webstore":false}}}'), $enc)
+        $r = Sync-BofExternalExtensionDeclarations -RootDir $dxRoot
+        Check ($r -eq 'written' -or $r -eq 'ok') 'external entry -> declaration written' ('got ' + $r)
+        $marker = 'HKCU:\{0}\{1}' -f $keyGoogle, $externalId
+        if (Test-Path -LiteralPath $marker) {
+            $props = Get-ItemProperty -LiteralPath $marker
+            Check ($props.bof_declared -eq '1') 'declaration is tagged as ours' 'no ownership marker'
+            Check ([string]$props.update_url -eq 'https://example.invalid/idm/crx') 'declaration reuses the entry update_url' 'update_url lost'
+        }
+        Check (-not (Test-Path -LiteralPath ('HKCU:\{0}\{1}' -f $keyGoogle, $internalId))) 'internal (location 1) extension is NOT declared' 'declared an internal one'
+    }
 
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

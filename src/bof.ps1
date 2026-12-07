@@ -205,12 +205,20 @@ function Show-BofStatus {
         }
     }
     Write-Host ("   on disk        {0}  registered {1}" -f $exState.OnDiskCount, $exState.RegisteredCount) -ForegroundColor Gray
-    $declDir = Get-BofExternalExtensionDir -RootDir $P.RootDir
+    # Registry declarations: on Windows the folder loader is compiled out, so
+    # this is the only thing that keeps a self-installing module alive.
     $declCount = 0
-    if (Test-Path -LiteralPath $declDir) {
-        $declCount = @(Get-ChildItem -LiteralPath $declDir -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
+    foreach ($keyPath in @((Get-BofExternalExtensionRegistryKey), (Get-BofExternalExtensionRegistryKeyBrave))) {
+        foreach ($hive in @('HKCU', 'HKLM')) {
+            $base = '{0}:\{1}' -f $hive, $keyPath
+            if (-not (Test-Path -LiteralPath $base)) { continue }
+            foreach ($child in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue)) {
+                $owner = Get-ItemProperty -LiteralPath $child.PSPath -Name 'bof_declared' -ErrorAction SilentlyContinue
+                if ($null -ne $owner) { $declCount++ }
+            }
+        }
     }
-    Write-Host ("   declared       {0}  (External Extensions\, for self-installing modules)" -f $declCount) -ForegroundColor Gray
+    Write-Host ("   declared       {0}  (registry, for self-installing modules)" -f $declCount) -ForegroundColor Gray
     # The watcher is a background powershell.exe that outlives the launcher, so
     # "why is something still holding this folder?" has to be answerable here.
     $watchPid = Get-BofWatchdogPid -RootDir $P.RootDir
@@ -523,7 +531,7 @@ function Invoke-BofFixExtensions {
     Write-Host ("   on disk  {0} -> {1}" -f $before.OnDiskCount, $after.OnDiskCount) -ForegroundColor Gray
     Write-Host ("   registry {0} -> {1}" -f $before.RegisteredCount, $after.RegisteredCount) -ForegroundColor Gray
     Write-Host ("   declared {0}" -f $(switch ($decl) {
-        'written'  { 'yes (External Extensions\ - they survive the next start)' }
+        'written'  { 'yes (registry - they survive the next start)' }
         'cleaned'  { 'withdrawn (no self-installed extension left to declare)' }
         'disabled' { 'off (ExternalExtensionDeclarations = false)' }
         default    { 'nothing to declare' }
@@ -539,7 +547,7 @@ function Invoke-BofFixExtensions {
     Write-Host '    A module that installs itself (IDM integration, Avast, Yandex) needs' -ForegroundColor Gray
     Write-Host '    three things, and it is removed again if any is missing: the files,' -ForegroundColor Gray
     Write-Host '    its Preferences entry, and a declaration next to brave.exe' -ForegroundColor Gray
-    Write-Host '    (External Extensions\). All three are now handled automatically.' -ForegroundColor Gray
+    Write-Host '    (registry entry under Google\\Chrome\\Extensions). All three are handled now.' -ForegroundColor Gray
     Write-Host '    A module that was never snapshotted on this PC still has to be' -ForegroundColor Gray
     Write-Host '    installed once by its own installer; the vault keeps it from then on.' -ForegroundColor Gray
     Write-Host ''

@@ -223,6 +223,19 @@ Check ($commonText -match 'DisableAppBoundEncryption') 'src\common.ps1 exposes t
 Check ($defaultsText -match 'DisableAppBoundEncryption') 'config\defaults.json exposes the switch' 'not in config'
 Check ($polText -match "SetValue\('ApplicationBoundEncryptionEnabled', 0, 'DWord'\)") 'the policy is written as DWord 0 (disabled)' 'wrong value type'
 
+# ---- 13. external-extension declarations go to the REGISTRY --------------
+# On Windows the folder provider is compiled out
+# (external_provider_impl.cc: #if BUILDFLAG(IS_WIN) -> ExternalRegistryLoader),
+# so a .json drop folder is never read there. An earlier version wrote one and
+# the feature silently did nothing. Pin the key and forbid the dead folder.
+$commonText2 = Get-RawText (Join-Path $root 'src\common.ps1')
+# Plain substring tests: escaping backslashes through both PowerShell -match
+# and the .ps1 source is how the first version of this check silently passed
+# on a wrong key.
+Check ($commonText2.Contains("SOFTWARE" + [char]92 + "Google" + [char]92 + "Chrome" + [char]92 + "Extensions")) 'declaration key is Google\Chrome\Extensions' 'wrong registry key'
+Check ($commonText2.Contains("SOFTWARE" + [char]92 + "BraveSoftware" + [char]92 + "Brave" + [char]92 + "Extensions")) 'the rebranded key is written too' 'missing brave key'
+Check (-not $commonText2.Contains("'External Extensions'")) 'no dead "External Extensions" drop folder' 'dead macOS-only folder is back'
+
 Write-Host ''
 Write-Host ("Layout checks: {0} passed, {1} failed." -f $pass, $fail) -ForegroundColor Cyan
 exit $(if ($fail -gt 0) { 1 } else { 0 })
