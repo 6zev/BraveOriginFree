@@ -36,6 +36,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tools\test-layout.ps1 reported a packaging layout regression' }
           & .\tools\verify-ps1.ps1 -Quiet
           if ($LASTEXITCODE -ne 0) { throw 'tools\verify-ps1.ps1 reported parse errors' }
+          # Brave.bat calls powershell.exe (5.1), not pwsh. Parsing under pwsh
+          # alone lets PS7-only syntax (?? / ?.) ship and kill every user at
+          # dot-source time - that is how common.ps1 line 2236 shipped broken.
+          & .\tools\verify-ps1-v5.ps1 -Quiet
+          if ($LASTEXITCODE -ne 0) { throw 'tools\verify-ps1-v5.ps1 found syntax Windows PowerShell 5.1 cannot parse' }
           & .\tools\test-strictmode.ps1
           if ($LASTEXITCODE -ne 0) { throw 'tools\test-strictmode.ps1 reported a StrictMode regression' }
           & .\tools\test-resetdiag.ps1

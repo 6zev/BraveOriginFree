@@ -484,7 +484,7 @@ try {
     $externalId = 'ngpampappnmepgilojfohadhhmbhlaek'
     $internalId = 'abcdefghijklmnopabcdefghijklmnop'
 
-    $onWindows = [bool]((Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue) ?? $true)
+    $onWindows = if (Test-Path Variable:\IsWindows) { [bool]$IsWindows } else { $true }
     if (-not $onWindows) {
         Check ((Sync-BofExternalExtensionDeclarations -RootDir $dxRoot) -eq 'unsupported') 'non-Windows: declaration sync declines (no dead JSON folder)' 'wrote a file anyway'
     } else {

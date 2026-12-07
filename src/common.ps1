@@ -2233,7 +2233,10 @@ function Sync-BofExternalExtensionDeclarations {
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
     $d = Get-BofDefaults -RootDir $p.RootDir
     if (-not $d.ExternalExtensionDeclarations) { return 'disabled' }
-    if (-not [bool]((Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue) ?? $true)) {
+    # Windows PowerShell 5.1 has no $IsWindows and no ?? operator: test for the
+    # variable and treat "absent" as Windows, exactly like $script:BofOnWindows.
+    $onWindows = if (Test-Path Variable:\IsWindows) { [bool]$IsWindows } else { $true }
+    if (-not $onWindows) {
         # Linux/macOS use the JSON folders instead; nothing to do here.
         return 'unsupported'
     }
