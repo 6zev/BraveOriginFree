@@ -208,6 +208,21 @@ if (Test-Path -LiteralPath $wfPath) {
     Check ($commonText -match 'BofActivationJson') 'launcher writes activation itself (not only from the ZIP)' 'activation only came from the package'
 }
 
+# ---- 12. app-bound cookie encryption must be turned off ------------------
+# A portable profile fails GetAppBoundEncryptionSupportLevel() (needs a system
+# install AND the default user-data dir). The danger is not "it stays off":
+# when the stored app-bound key fails validation Chromium calls
+# ClearPref(kAppBoundEncryptedKeyPrefName) and re-mints, which invalidates
+# every cookie sealed with the old key -> all sessions drop at once ("Google
+# keeps logging me out"). ApplicationBoundEncryptionEnabled=0 makes that
+# function return kDisabledByPolicy first.
+$polText = Get-RawText (Join-Path $root 'src\policies.ps1')
+Check ($polText -match 'ApplicationBoundEncryptionEnabled') 'policies.ps1 writes ApplicationBoundEncryptionEnabled' 'app-bound policy missing'
+Check ($polText -match "'ApplicationBoundEncryptionEnabled'") 'the policy is in OWNED_VALUES (so -Mode off removes it)' 'not owned'
+Check ($commonText -match 'DisableAppBoundEncryption') 'src\common.ps1 exposes the switch' 'switch missing'
+Check ($defaultsText -match 'DisableAppBoundEncryption') 'config\defaults.json exposes the switch' 'not in config'
+Check ($polText -match "SetValue\('ApplicationBoundEncryptionEnabled', 0, 'DWord'\)") 'the policy is written as DWord 0 (disabled)' 'wrong value type'
+
 Write-Host ''
 Write-Host ("Layout checks: {0} passed, {1} failed." -f $pass, $fail) -ForegroundColor Cyan
 exit $(if ($fail -gt 0) { 1 } else { 0 })

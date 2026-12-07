@@ -80,6 +80,9 @@ $OWNED_VALUES = @(
     'ExtensionInstallForcelist'
     'ExtensionSettings'
     'BlockExternalExtensions'
+    # Turns App-Bound cookie encryption OFF. Shipped because this is a portable
+    # profile: see Invoke-BofPolicyApply step 6.
+    'ApplicationBoundEncryptionEnabled'
 )
 
 # DSE presets. Brave's own provider must be addressed by its local id; other
@@ -287,6 +290,37 @@ function Invoke-BofPolicyApply {
         # Keeps Brave from treating a foreign profile as its own.
         $rk.SetValue('MetricsReportingEnabled', 0, 'DWord')
         $rk.SetValue('BackgroundModeEnabled', 0, 'DWord')
+
+        # --- 6. App-Bound cookie encryption off (the "randomly logged out" fix)
+        #
+        # Since Chrome 127 / Chromium's App-Bound Encryption, cookies can be
+        # sealed with a SECOND key (os_crypt.app_bound_encrypted_key, the "v20"
+        # prefix) whose wrapping is bound to the installed, system-level browser
+        # and validated against the running executable. Chromium only enables it
+        # when GetAppBoundEncryptionSupportLevel() says kSupported, which
+        # requires a SYSTEM install AND the DEFAULT user data directory
+        # (chrome/browser/os_crypt/app_bound_encryption_win.cc). A portable
+        # browser fails both.
+        #
+        # The damage is not "it stays off". When the stored app-bound key fails
+        # its header/length check, AppBoundEncryptionProviderWin does
+        #     local_state_->ClearPref(kAppBoundEncryptedKeyPrefName)
+        # and mints a fresh key. Every cookie previously sealed with the old one
+        # becomes undecryptable, Chromium drops them, and every session dies at
+        # once - which is why it looks like "Google logs me out at random" and
+        # why allowing third-party cookies changes nothing (nothing is being
+        # blocked; the cookie is undecryptable).
+        #
+        # kDisabledByPolicy is the first thing that function checks, so this
+        # policy keeps the profile on ONE key generation (v10 DPAPI), which is
+        # the generation the per-machine vault can actually save and restore.
+        # 0 = disabled. Existing v20 data is still decryptable, so nothing is
+        # thrown away by turning it off now.
+        if ($d.DisableAppBoundEncryption) {
+            $rk.SetValue('ApplicationBoundEncryptionEnabled', 0, 'DWord')
+        } else {
+            $rk.DeleteValue('ApplicationBoundEncryptionEnabled', $false)
+        }
     } finally {
         $rk.Close()
     }

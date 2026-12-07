@@ -260,12 +260,32 @@ the folder to another PC or another Windows account and the key cannot be decryp
 discards every cookie it cannot read: all sessions are gone, not because Brave reset them.
 
 `Brave.bat --resetdiag` reports this directly (`DPAPI key on this PC: decryptable /
-NOT decryptable`). There is no runtime switch that turns cookie encryption off in current Brave:
-`--disable-encryption-win` is still declared in `brave_switches.h` but no code consumes it any
-more (verified against brave-core master), so the flag exists in `config\defaults.json` for builds
-that honour it and is off by default. Practical options: keep the folder on one machine, or
+NOT decryptable`). There is no runtime switch that turns the *legacy* encryption off in current
+Brave: `--disable-encryption-win` is still declared in `brave_switches.h` but no code consumes it
+any more (verified against brave-core master), so the flag exists in `config\defaults.json` for
+builds that honour it and is off by default. Practical options: keep the folder on one machine, or
 re-login once on the machine you use and carry on from there (`Brave Sync` / exported passwords
 cover the rest).
+
+### Signed out at random, even with third-party cookies allowed
+
+If accounts - Google's especially - drop on their own *without* you moving the folder, that is
+**App-Bound encryption**, not blocking. Since Chrome 127 a cookie can be sealed with a second key,
+`Local State` -> `os_crypt.app_bound_encrypted_key` (the `v20` prefix), whose wrapping is bound to
+the **installed, system-level** browser and checked against the running executable. Chromium turns
+it on only when `GetAppBoundEncryptionSupportLevel()` says `kSupported`, which needs a **system
+install** *and* the **default user-data dir** - a portable browser is neither.
+
+The damage is not that it stays off. When the stored app-bound key fails its header/length check,
+`AppBoundEncryptionProviderWin` calls `local_state_->ClearPref(kAppBoundEncryptedKeyPrefName)` and
+mints a new key; every cookie sealed with the old one becomes unreadable, so Chromium drops them
+**all at once**. That is why it reads as "random" and why *allow third-party cookies* does nothing:
+nothing is blocked, the cookie simply cannot be decrypted.
+
+`Policies.bat` writes `ApplicationBoundEncryptionEnabled = 0` for you (`DisableAppBoundEncryption`,
+default true). `kDisabledByPolicy` is the first thing that support check looks at, so the profile
+stays on one key generation (`v10` DPAPI) - the one the per-machine vault can save and restore.
+Turning it off does **not** invalidate existing `v20` data, so nothing is lost by doing it now.
 
 ### A -> B is fine, but B -> A loses extensions and cookies (no popup)
 

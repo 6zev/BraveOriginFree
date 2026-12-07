@@ -28,6 +28,7 @@
   "MaxExtensionMb": 50,
   "NormalizeRestoredExtensions": true,
   "ExternalExtensionDeclarations": true,
+  "DisableAppBoundEncryption": true,
   "KeepExtensionsAutoRepair": true,
   "KeepCookieDbPerMachine": true,
   "UseChromePlus": true,

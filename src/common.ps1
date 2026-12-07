@@ -412,6 +412,13 @@ function Get-BofDefaults {
         # folder. Without it, Brave finds no declaration on the other PC and
         # uninstalls the extension even when its files were restored.
         ExternalExtensionDeclarations = $true
+        # Write the ApplicationBoundEncryptionEnabled=0 policy. App-Bound
+        # cookie encryption needs a system install AND the default user-data
+        # dir, neither of which a portable profile has; when its key fails
+        # validation Chromium clears it and re-mints, which invalidates every
+        # cookie sealed with the old one and logs the user out everywhere. See
+        # src\policies.ps1 step 6 for the source references.
+        DisableAppBoundEncryption     = $true
         # Repair + snapshot again after Brave exits, so the next start already
         # has the extensions back without the user running anything.
         KeepExtensionsAutoRepair      = $true
