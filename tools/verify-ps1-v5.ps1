@@ -37,10 +37,18 @@ if (-not $isV5) {
         exit 0
     }
     Write-Host ("Running under PowerShell {0} ({1}); re-launching under 5.1..." -f $PSVersionTable.PSVersion, $edition) -ForegroundColor DarkGray
-    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    # No embedded quotes: & with an argument array passes each element verbatim,
+    # and quoting here made 5.1 see a literal '"' in the path and fail with
+    # "Illegal characters in path" - a silent pass, which is the exact trap this
+    # gate exists to prevent. Fail loudly if the child cannot be started.
+    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
     if ($Quiet) { $argv += '-Quiet' }
     & $ps51.Source @argv
-    exit $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    if ($null -eq $rc) {
+        throw 'Failed to re-launch under Windows PowerShell 5.1 - nothing was verified.'
+    }
+    exit $rc
 }
 
 # --- we are on 5.1: this is the real check ------------------------------------
