@@ -186,6 +186,28 @@ Check ($commonText -match "ChromePlusRepo\s*=\s*'bibicadotnet/chrome-next-mini'"
 Check ($commonText -match "'policy_key='") 'generated ini writes an empty policy_key' 'policy_key not forced empty'
 Check (-not ($commonText -match "'policy_key=Portable'")) 'generated ini never writes policy_key=Portable' 'policy_key=Portable would break the guard'
 
+# ---- 11. the package must never ship a seeded profile -------------------
+# Regression: the ZIP shipped data\Local State (the activation seed), so
+# extracting a newer build over an existing install overwrote the live
+# Local State - which holds os_crypt.encrypted_key, the DPAPI key behind every
+# cookie and saved login. Result on a real machine: "I replaced the old copy
+# and lost all my data". Nothing profile-shaped may be IN the archive.
+$wfPath = Join-Path $root '.github\workflows\release.yml'
+if (Test-Path -LiteralPath $wfPath) {
+    $wf = Get-RawText $wfPath
+    # Must not copy the seed Local State into the package any more.
+    Check (-not ($wf -match 'Copy-Item\s+''profile\\Local State''\s+-Destination\s+"\$relDir\\data')) 'CI does not copy the seed Local State into data\' 'seeded data\Local State is back'
+    # Must actively assert data\ is empty apart from README.txt.
+    Check ($wf -match 'must ship empty') 'CI asserts data\ ships empty' 'no empty-data assertion'
+    # Must refuse to package anything that would land on a live profile.
+    Check ($wf -match 'would overwrite user data on extract') 'CI refuses profile files in the package' 'no overwrite guard'
+    Check ($wf -match 'data\\README\.txt' -or $wf -match 'data/README\.txt') 'CI expects data\README.txt placeholder' 'no data placeholder'
+    # The activation seed must still exist in the repo, or first run stops activating.
+    Check (Test-Path -LiteralPath (Join-Path (Join-Path $root 'profile') 'Local State')) 'profile\Local State seed still exists in the repo' 'seed removed'
+    # The launcher must still write activation itself, since the ZIP no longer carries it.
+    Check ($commonText -match 'BofActivationJson') 'launcher writes activation itself (not only from the ZIP)' 'activation only came from the package'
+}
+
 Write-Host ''
 Write-Host ("Layout checks: {0} passed, {1} failed." -f $pass, $fail) -ForegroundColor Cyan
 exit $(if ($fail -gt 0) { 1 } else { 0 })

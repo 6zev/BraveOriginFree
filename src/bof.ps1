@@ -322,6 +322,40 @@ function Show-BofResetDiag {
         Write-Host ("   registered but missing on disk: {0}" -f (@($ex.RegisteredMissing) -join ', ')) -ForegroundColor Yellow
     }
 
+    # After "I extracted a new build over the old one and lost everything" the
+    # only question that matters is which copies are still around. Show every
+    # candidate in one place instead of making the user guess.
+    Write-Host ''
+    Write-Host ' Recovery - every copy of the profile that still exists' -ForegroundColor Cyan
+    $recovery = @(
+        @{ Name = 'live Local State';      Path = $P.LocalState }
+        @{ Name = 'live Preferences';      Path = $P.Preferences }
+        @{ Name = 'live cookie DB';        Path = $P.CookieDb }
+        @{ Name = 'Local State backup';    Path = (Join-Path $P.DataDir 'Local State.bof-crypt-backup') }
+        @{ Name = 'Preferences backup';    Path = (Join-Path $P.DataDir 'Local State.bof-ext-backup') }
+        @{ Name = 'cookie DB backup';      Path = "$($P.CookieDb).bof-backup" }
+        @{ Name = 'tamper backup';         Path = "$($P.Preferences).bof-tamper-backup" }
+    )
+    foreach ($item in $recovery) {
+        if (Test-Path -LiteralPath $item.Path) {
+            $fi = Get-Item -LiteralPath $item.Path -ErrorAction SilentlyContinue
+            $when = if ($fi) { $fi.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '?' }
+            $size = if ($fi) { $fi.Length } else { 0 }
+            Write-Host ("   {0,-20} {1,12:N0} B  {2}" -f $item.Name, $size, $when) -ForegroundColor Gray
+        }
+    }
+    if (Test-Path -LiteralPath $vaultDir) {
+        foreach ($machine in @(Get-ChildItem -LiteralPath $vaultDir -Directory -ErrorAction SilentlyContinue)) {
+            $vk = Join-Path $machine.FullName 'os_crypt.json'
+            $vc = Join-Path (Join-Path $machine.FullName 'cookies') 'Cookies'
+            if (Test-Path -LiteralPath $vk) { Write-Host ("   vault key          {0}" -f $machine.Name) -ForegroundColor Green }
+            if (Test-Path -LiteralPath $vc) {
+                $fi = Get-Item -LiteralPath $vc -ErrorAction SilentlyContinue
+                Write-Host ("   vault cookie DB    {0}  ({1:N0} B)" -f $machine.Name, $(if ($fi) { $fi.Length } else { 0 })) -ForegroundColor Green
+            }
+        }
+    }
+
     Write-Host ''
     Write-Host ' What to do' -ForegroundColor Cyan
     if ($ck.KeyState -eq 'NOT decryptable') {
@@ -349,6 +383,16 @@ function Show-BofResetDiag {
     }
     if (-not $d.DisableMachineId) {
         Write-Host '   DisableMachineId is off: any folder move to another PC will reset the 5 tracked prefs.' -ForegroundColor Yellow
+    }
+    # Lost everything after extracting a newer build over this folder?
+    # data\Local State holding no os_crypt while a vault key exists is the
+    # signature of a seed file overwriting the live profile.
+    $liveHasKey = $ck.HasOsCrypt -and $ck.EncryptedKey
+    if (-not $liveHasKey -and $savedKeyHash) {
+        Write-Host '   Local State has no cookie key, but this PC''s vault has one. If a newer' -ForegroundColor Yellow
+        Write-Host '   build was extracted over this folder, the seed Local State overwrote the' -ForegroundColor Yellow
+        Write-Host '   live one. The vault key is what your cookies were encrypted with - keep the' -ForegroundColor Yellow
+        Write-Host '   folder, and restore Local State from a backup below before starting Brave.' -ForegroundColor Yellow
     }
     Write-Host '   Reproduce on demand: Brave.bat --tamper   (undo: --untamper)' -ForegroundColor Gray
     Write-Host ''

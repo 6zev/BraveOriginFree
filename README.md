@@ -93,8 +93,20 @@ Run `Policies.bat` -> **2**. See [Why does Brave say "these settings were change
 3. Also set via `Windows Settings → Apps → Default apps → Brave Origin Free` if needed
 
 ### Updating
-- Run `CheckUpdate.bat` — it closes a running Brave (so the profile is not corrupted mid-update), then installs the newest build in one step; start the browser again when it finishes
-- Check without installing: `src\update.ps1 -CheckOnly` from PowerShell
+
+- **Preferred:** run `CheckUpdate.bat`. It closes a running Brave (so the profile is not corrupted
+  mid-update), replaces `bin\` and the scripts, and re-applies the seed — your `data\` is never
+  touched. Start the browser again when it finishes.
+- Check without installing: `src\update.ps1 -CheckOnly` from PowerShell.
+- **Manual installs:** extracting the ZIP over an existing folder is safe again — the package ships
+  `data\` **empty** on purpose, so nothing in it can land on your profile. Just never copy a
+  `data\` folder *out of* somebody else's install over your own; that folder is the profile
+  (`Local State` holds the DPAPI key behind your cookies and logins).
+
+> If you did an upgrade and every account is logged out, run `Brave.bat --resetdiag` and read the
+> **Recovery** section: it lists every surviving copy (`.bof-*backup`, the per-machine vault) with
+> sizes and dates. Stop using the folder before restoring — each start rewrites files the backups
+> are meant to save you from.
 
 ---
 
