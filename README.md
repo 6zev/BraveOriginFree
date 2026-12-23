@@ -46,17 +46,17 @@ On Linux, it's free. On Windows, Brave charges $60. This project removes that pa
 ### Installation (First Time)
 1. [Download the latest release](https://github.com/6zev/BraveOriginFree/releases/latest) or clone this repo
 2. Extract the folder to any location (Works on USB drives too!)
-3. Double-click `install.bat`
-4. Done! A desktop shortcut will be created
+3. Double-click `Brave.bat` - done, no installer and no desktop shortcut is created
 
-### Nothing to set up: the package is already activated
+### Nothing to set up: the package activates itself
 
-The release ZIP ships `data\Local State` (`purchase_validated`), a pre-generated
-`data\master_preferences`, and the portable loader (`bin\version.dll` + `bin\chrome++.ini` whose
-`command_line` carries the full switch set). So **double-clicking `bin\brave.exe` directly opens
-an activated Brave Origin using the profile in `data\`** - no `.bat`, no first-run wizard, no
-system profile. The `.bat` launchers remain the recommended path because they add the reset guard,
-the per-machine vault and the diagnostics.
+The release ZIP ships an **empty `data\`** (so extracting it over an existing install can never
+overwrite your profile), the portable loader (`bin\version.dll` + `bin\chrome++.ini` whose
+`command_line` carries the full switch set), and the activation seed in `profile\Local State`.
+`Brave.bat` writes `data\Local State` (`purchase_validated`) on first start, so **double-clicking
+`bin\brave.exe` directly also opens an activated Brave Origin on `data\`** after that first
+launch. `Brave.bat` remains the recommended path because it adds the reset guard, the per-machine
+vault, automatic policy/adoption and diagnostics.
 
 ### Launching
 
@@ -254,8 +254,10 @@ reliable test of the guard instead of a way around it.
 ### My accounts are logged out too / cookies are gone
 
 Same root cause, different symptom: cookies live in `data\Default\Network\Cookies`, encrypted with
-a key from `Local State` -> `os_crypt.encrypted_key` (DPAPI, bound to the Windows user + machine)
-and, on current builds, `os_crypt.app_bound_encrypted_key` (bound to the app path as well). Move
+a key from `Local State` -> `os_crypt.encrypted_key` (DPAPI, bound to the Windows user + machine).
+App-Bound encryption (`app_bound_encrypted_key`) needs a system install and the default user-data
+dir, so a portable profile does not enable it; `ApplicationBoundEncryptionEnabled=0` is applied at
+launch as a guard. Move
 the folder to another PC or another Windows account and the key cannot be decrypted, so Chromium
 discards every cookie it cannot read: all sessions are gone, not because Brave reset them.
 
@@ -282,9 +284,11 @@ mints a new key; every cookie sealed with the old one becomes unreadable, so Chr
 **all at once**. That is why it reads as "random" and why *allow third-party cookies* does nothing:
 nothing is blocked, the cookie simply cannot be decrypted.
 
-`Policies.bat` writes `ApplicationBoundEncryptionEnabled = 0` for you (`DisableAppBoundEncryption`,
-default true). `kDisabledByPolicy` is the first thing that support check looks at, so the profile
-stays on one key generation (`v10` DPAPI) - the one the per-machine vault can save and restore.
+The launcher applies `ApplicationBoundEncryptionEnabled = 0` automatically at every start
+(`DisableAppBoundEncryption`, default true; `Policies.bat` writes the full policy set, including
+this one, for fleet deployment). The policy makes `GetAppBoundEncryptionSupportLevel()` return
+`kDisabledByPolicy`, so the profile stays on one key generation (`v10` DPAPI) - the one the
+per-machine vault can save and restore.
 Turning it off does **not** invalidate existing `v20` data, so nothing is lost by doing it now.
 
 ### A -> B is fine, but B -> A loses extensions and cookies (no popup)
@@ -297,8 +301,8 @@ That asymmetry is a one-way ratchet inside Chromium, not a bug in the guard:
    you come back to the first PC none of your cookies decrypt any more - all
    accounts are logged out again. That is why A -> B looks fine (B still had a
    usable key) and B -> A does not.
-2. Extensions live in `data\Default\Extensions\<id>` **and** in
-   `Preferences` -> `extensions.settings`. When the registry part is dropped,
+2. Extensions live in `data\Default\Extensions\<id>` **and** in the tracked
+   `Secure Preferences` -> `extensions.settings`. When the registry part is dropped,
    Brave unloads the extension even though its files are still on disk, and no
    reset popup is involved because nothing was "reset from outside".
 
@@ -315,9 +319,10 @@ data\.bof-vault\<pc+account hash>\extensions.json   # that PC's extension regist
   written on the *other* PC stay lost: their key is not ours, nothing can
   change that. The first key seen per machine is never overwritten, and a
   `Local State.bof-crypt-backup` copy is kept.
-* The extension registry is snapshotted per machine; if Brave drops entries
-  while `Extensions\<id>` still exists, they are merged back on the next launch
-  (`Preferences.bof-ext-backup` keeps the pre-heal file).
+* The extension registry (`Secure Preferences` + `Preferences`) is snapshotted per machine; if
+  Brave drops entries while `Extensions\<id>` still exists, they are merged back on the next launch
+  (`Preferences.bof-ext-backup` keeps the pre-heal file). Self-installing modules are additionally
+  adopted into `<root>\Extensions` so they load without any profile entry - see below.
 * `data\.bof-vault\<machine>\cookies\Cookies` is a copy of
   `data\Default\Network\Cookies`. Restoring the key alone is not enough: the
   other PC rewrites the database with its own cookies, so when the key is
@@ -419,59 +424,52 @@ no-loader fallback and anything outside `Extensions\`, e.g. `ExtraLoadExtensions
 
 ### An extension keeps disappearing (IDM integration and friends)
 
-Extensions that install **themselves** - IDM's integration module is the usual suspect - are
-dropped in a way that has nothing to do with settings: Brave stores them as
-`data\Default\Extensions\<id>` **and** as an entry in `Preferences` ->
-`extensions.settings`, and when the profile lands on a PC where that installer never ran, Brave
-removes the folder and the entry together. There is no reset popup, because nothing was "changed
-from outside".
+Extensions that install **themselves** - IDM's integration module is the usual suspect - are dropped
+in a way that has nothing to do with settings: Brave stores them as
+`data\Default\Extensions\<id>` **and** as an entry in the tracked `Secure Preferences` ->
+`extensions.settings`, and checks a declaration **outside** the profile on every start. On a PC where
+that installer never ran, Brave removes the folder and the entry together. There is no reset popup,
+because nothing was "changed from outside".
 
-The per-machine vault therefore keeps the files too:
+On Windows, `external_provider_impl.cc` instantiates only `ExternalRegistryLoader` under
+`#if BUILDFLAG(IS_WIN)` - the JSON drop folder is compiled out. The loader reads
+`SOFTWARE\Google\Chrome\Extensions` (HKLM in the **32-bit/WOW6432Node** view, HKCU in the native
+view); rebranding it to `SOFTWARE\BraveSoftware\Brave\Extensions` is still an open Brave issue
+(#37939), so both spellings are handled. `ExternalExtensionDeclarations` (default true) writes our
+own `update_url` declarations there, tagged `bof_declared=1` so vendor entries are never touched.
+
+There is one more trap: `extensions.settings` is a MAC-protected `ENFORCE_ON_LOAD` tracked pref in
+`Secure Preferences`. Adding or editing an entry without recomputing Chromium's HMAC (its seed is
+inside brave.exe) makes `PrefHashFilter` delete it on the next start - which is why healing only
+`Preferences` never worked. Removing a subkey is safe (a missing MAC for an absent value resets it
+to absent and leaves the other MACs intact). So `AdoptExternalExtensions` (default true) **adopts**
+self-installing extensions into `<root>\Extensions\<id>\`:
+
+1. copy the extension files flat from `data\Default\Extensions\<id>\<version>\` or the vault;
+2. pin `manifest.key` (from the profile entry / original manifest) so the extension ID stays the
+   same after the folder moves to another PC;
+3. remove the stale `Secure Preferences` / `Preferences` subkey (backup: `*.bof-adopt-backup`).
+
+`chrome-next-mini`'s `extensions_dir` (or `--load-extension`) then loads the folder with
+`ManifestLocation::kCommandLine`, which `ExternalProviderImpl` never uninstalls, on any PC even when
+IDM is not installed. The per-machine vault still keeps the files and the registry snapshot:
 
 ```
 data\.bof-vault\<machine>\extensions\files\<id>\...   # the extension itself
 data\.bof-vault\<machine>\extensions.json               # the registry entry
 ```
 
-**There are three parts, and the extension is removed again if any one is missing:**
+Automatic lifecycle - nothing to click:
 
-| # | Part | Why it is needed |
-|---|---|---|
-| 1 | `data\Default\Extensions\<id>\` | the code |
-| 2 | `Preferences` -> `extensions.settings` entry, `location` **1** (INTERNAL) | the entry must not look "externally installed", or it is dropped again |
-| 3 | `External Extensions\<id>.json` next to `brave.exe` | Chromium *verifies* non-webstore extensions against a declaration **outside** the profile on every start |
+1. **before Brave starts**, the launcher repairs the vault, re-writes declarations, applies the
+   app-bound policy and adopts self-installing extensions;
+2. **after Brave exits**, a hidden helper (`-Action postexit`, one per session, pid in
+   `data\.bof-watchdog.pid`) repairs, adopts and re-snapshots again, so whatever Brave dropped
+   during the session is back before the next start and anything installed during it is captured.
 
-Part 3 is the one that is easy to miss, and the reason `<root>\Extensions` works but IDM / Avast /
-Yandex did not. Chromium asks an ExternalProvider whether each non-webstore extension is still
-declared by:
-
-```
-HKLM\SOFTWARE\BraveSoftware\Brave\Extensions\<id>     (what the vendor's installer writes)
-HKCU\SOFTWARE\BraveSoftware\Brave\Extensions\<id>
-<brave dir>\external_extensions.json
-<brave dir>\External Extensions\<id>.json             <- we write this one
-```
-
-The vendor's copy lives in `Program Files` or the registry, so it does **not** travel with a
-portable folder. On the next PC no declaration is found, and the extension is uninstalled - folder
-and entry together, no reset popup. We therefore write our own declaration inside the package
-(`ExternalExtensionDeclarations`, default true), reusing the entry's `update_url`. Chromium merges
-that directory, so a declaration written by a real installer on this PC is never touched, and ours
-is withdrawn only when nothing external is left - removing an extension on purpose still works.
-
-Restoring is automatic:
-
-1. **before Brave starts**, the launcher repairs anything the vault has and the profile does not
-   (folders first, then the registry entry) and re-writes the declarations;
-2. the restored entry is **normalised** - `location` 1 (INTERNAL), `from_webstore` false - because an
-   entry that still looks "externally installed" is removed again at startup when the installer is
-   not on this PC. That normalisation is what actually breaks the loop;
-3. **after Brave exits**, a hidden helper (`-Action postexit`, one per session, pid in
-   `data\.bof-watchdog.pid`) repairs again and re-snapshots, so whatever Brave dropped during the
-   session is back before the next start and anything installed during it is captured.
-
-`Brave.bat --status` shows the counts (`on disk`, `registered`, `declared`), and `--fixext` reports
-whether the declarations were written, withdrawn, or had nothing to do.
+`Brave.bat --status` shows the counts (`on disk`, `registered`, `adopted`, `declared`), and
+`Brave.bat --fixext` reports the repair and adoption on demand (it closes Brave first, because
+extension files are locked while it runs).
 
 The helper is handed the **exact pid** of the browser the launcher started, and it ends when that
 process ends. It has to be, because the obvious implementation is wrong: waiting for "no process

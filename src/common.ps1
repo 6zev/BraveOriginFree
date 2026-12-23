@@ -444,6 +444,13 @@ function Get-BofDefaults {
         # friends) follow the portable folder to another PC instead of merely
         # surviving on the one where it was installed.
         PortableExtensions            = $true
+        # Adopt self-installing extensions (IDM / Avast / Yandex) into
+        # <root>\Extensions with a stable key in manifest.json, and drop their
+        # MAC-protected profile entry, so chrome-next-mini loads them on any PC
+        # even when the vendor installer is absent. Removing a tracked-pref
+        # subkey is safe (Chromium resets it to absent); adding one without its
+        # MAC is not (ENFORCE_ON_LOAD deletes it on start).
+        AdoptExternalExtensions        = $true
         # Belt-and-braces for extensions the loader cannot adopt: anything the
         # user lists in config\defaults.json -> ExtraLoadExtensions is passed
         # to Chromium as --load-extension as well.
@@ -497,7 +504,13 @@ function Get-BofFlags {
         'BraveRewards', 'BraveWallet', 'BraveLeoAI', 'BraveNews', 'BraveTalk',
         'BraveVPN', 'BraveTor', 'BraveP3A', 'BraveAds', 'Playlist',
         'CryptoWallets', 'NativeBraveWallet', 'BraveNTPBrandedWallpaper',
-        'BraveTogether', 'BraveSpeedreader'
+        'BraveTogether', 'BraveSpeedreader',
+        # M146+ kEncryptedPrefHashing signs tracked prefs (extensions.settings,
+        # pinned_tabs, ...) with an os_crypt-derived hash. When the DPAPI key
+        # rotates on another machine, undecryptable hashes can wipe Secure
+        # Preferences and every extension (crbug.com/575543754). Legacy MAC
+        # validation is enough for a portable profile.
+        'EncryptedPrefHashing'
     )
     if ($d.DisableTamperedDseReset) { $featureOff += 'ResetTamperedDefaultSearchEngine' }
 
@@ -518,7 +531,10 @@ function Get-BofFlags {
             'BraveRewards', 'BraveWallet', 'BraveLeoAI', 'BraveNews', 'BraveTalk',
             'BraveVPN', 'BraveTor', 'BraveP3A', 'BraveAds', 'Playlist',
             'CryptoWallets', 'NativeBraveWallet', 'BraveNTPBrandedWallpaper',
-            'BraveTogether', 'BraveSpeedreader'
+            'BraveTogether', 'BraveSpeedreader',
+            # M146+ kEncryptedPrefHashing (crbug.com/575543754): key rotation
+            # on another machine can wipe Secure Preferences and extensions.
+            'EncryptedPrefHashing'
         )
         if ($d.DisableTamperedDseReset) { $featureOff += 'ResetTamperedDefaultSearchEngine' }
         $flags += ('--disable-features={0}' -f ($featureOff -join ','))
@@ -836,6 +852,8 @@ function Set-BofProfileSeed {
         CookieDb       = ''
         Extensions     = ''
         ExternalDeclarations = ''
+        AppBoundPolicy = ''
+        AdoptedExtensions = 0
         Seeded         = $false
         ActivationOk   = $false
         MasterPrefs    = $null
@@ -931,6 +949,14 @@ function Set-BofProfileSeed {
         if ($report.ExternalDeclarations -eq 'written' -and -not $Quiet) {
             Write-Host '[O] Re-declared externally installed extensions (they would be uninstalled otherwise).' -ForegroundColor Green
         }
+    }
+
+    # Apply ApplicationBoundEncryptionEnabled=0 at launch, not only when the
+    # user remembers to run Policies.bat, so a portable profile cannot mint a
+    # v20 app-bound key bound to a system install.
+    $report.AppBoundPolicy = Invoke-BofAppBoundPolicy -RootDir $p.RootDir
+    if ($d.PortableExtensions -and $d.AdoptExternalExtensions) {
+        $report.AdoptedExtensions = Sync-BofPortableExtensionAdoption -RootDir $p.RootDir
     }
 
     # Keep the cookie-state flag consistent with --no-protocol-handler-intent.
@@ -1793,8 +1819,7 @@ function Get-BofExtensionState {
     param([string]$RootDir)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    $prefs = Read-BofJson -Path $p.Preferences
-    $settings = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
+    $settings = Get-BofProfileExtensionSettings -RootDir $p.RootDir
 
     $registered = @()
     if (Test-BofObject $settings) {
@@ -1975,8 +2000,7 @@ function Save-BofExtensionSnapshot {
     param([string]$RootDir)
 
     $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
-    $prefs = Read-BofJson -Path $p.Preferences
-    $settings = Get-BofJsonPath -InputObject $prefs -Path 'extensions.settings' -Default $null
+    $settings = Get-BofProfileExtensionSettings -RootDir $p.RootDir
     if (-not (Test-BofObject $settings)) { return $null }
     $count = @($settings.PSObject.Properties).Count
     if ($count -eq 0) { return $null }
@@ -2165,6 +2189,240 @@ function Repair-BofExtensionRegistry {
     return 'healed'
 }
 
+function Get-BofProfileExtensionSettings {
+    <#
+      Chromium keeps `extensions.settings` in SECURE PREFERENCES on Windows
+      (chrome/browser/prefs/chrome_pref_service_factory.cc: kTrackedPrefs #5,
+      ENFORCE_ON_LOAD in SegregatedPrefStore). Reading only `Preferences`, as
+      earlier versions did, sees an empty registry on a real profile and lets
+      Chromium delete protected pref values found in `Preferences` outside
+      first run. Merge both files; Secure Preferences wins.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $merged = [pscustomobject]@{}
+    foreach ($file in @($p.Preferences, $p.SecurePreferences)) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        $doc = Read-BofJson -Path $file
+        $settings = Get-BofJsonPath -InputObject $doc -Path 'extensions.settings' -Default $null
+        if (-not (Test-BofObject $settings)) { continue }
+        foreach ($prop in @($settings.PSObject.Properties)) {
+            $null = Set-BofProp -InputObject $merged -Name $prop.Name -Value $prop.Value
+        }
+    }
+    return $merged
+}
+
+function Invoke-BofAppBoundPolicy {
+    <#
+      'on' / 'disabled' / 'unsupported' / 'failed'
+
+      Writes ApplicationBoundEncryptionEnabled=0 into the Brave policy key at
+      launch (HKCU, plus HKLM when writable). Policies.bat does the same, but a
+      user who only enables "allow all cookies" never ran it, so the guard was
+      inert. This is best effort and never blocks the browser start.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.DisableAppBoundEncryption) { return 'disabled' }
+    $onWindows = if (Test-Path Variable:\IsWindows) { [bool]$IsWindows } else { $true }
+    if (-not $onWindows) { return 'unsupported' }
+
+    $policyPath = 'SOFTWARE' + [char]92 + 'Policies' + [char]92 + 'BraveSoftware' + [char]92 + 'Brave'
+    $ok = $false
+    foreach ($hive in @([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryHive]::LocalMachine)) {
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Default)
+            try {
+                $rk = $base.OpenSubKey($policyPath, $true)
+                if ($null -eq $rk) { $rk = $base.CreateSubKey($policyPath, $true) }
+                if ($null -eq $rk) { continue }
+                try {
+                    $rk.SetValue('ApplicationBoundEncryptionEnabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+                    $ok = $true
+                } finally { $rk.Close() }
+            } finally { $base.Close() }
+        } catch { }
+    }
+    return $(if ($ok) { 'on' } else { 'failed' })
+}
+
+function Copy-BofExtensionToPortableDir {
+    <#
+      Copies an installed extension's files flat into <root>\Extensions\<id>
+      (manifest.json at the folder root, the shape extensions_dir expects).
+      Reads both the versioned profile folder and the per-machine vault.
+      Returns $true when a manifest.json now exists at the destination.
+    #>
+    param([string]$RootDir, [string]$Id)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $dest = Join-Path $p.ExtDir $Id
+    if (Test-Path -LiteralPath (Join-Path $dest 'manifest.json')) { return $true }
+
+    $roots = @(
+        (Join-Path (Join-Path $p.ProfileDir 'Extensions') $Id)
+        (Join-Path (Join-Path (Get-BofExtensionSnapshotDir -RootDir $p.RootDir) 'files') $Id)
+    )
+    $src = $null
+    foreach ($dir in $roots) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $versioned = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
+                       Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json') } |
+                       Sort-Object Name -Descending | Select-Object -First 1)
+        if ($versioned.Count -gt 0) { $src = $versioned[0].FullName; break }
+        if (Test-Path -LiteralPath (Join-Path $dir 'manifest.json')) { $src = $dir; break }
+    }
+    if ($null -eq $src) { return $false }
+    if (-not (Test-Path -LiteralPath $p.ExtDir)) { New-Item -ItemType Directory -Path $p.ExtDir -Force | Out-Null }
+    try {
+        Copy-Item -LiteralPath $src -Destination $dest -Recurse -Force -ErrorAction Stop
+    } catch { return $false }
+    return (Test-Path -LiteralPath (Join-Path $dest 'manifest.json'))
+}
+
+function Remove-BofExtensionPrefEntry {
+    param($Settings, [string]$Id)
+
+    if ($null -eq $Settings) { return $false }
+    $prop = $Settings.PSObject.Properties[$Id]
+    if ($null -eq $prop) { return $false }
+    if ($Settings -is [System.Collections.IDictionary]) {
+        return [bool]$Settings.Remove($Id)
+    }
+    $null = $Settings.PSObject.Properties.Remove($Id)
+    return ($null -eq $Settings.PSObject.Properties[$Id])
+}
+
+function Sync-BofPortableExtensionAdoption {
+    <#
+      Returns the number of extensions adopted into <root>\Extensions.
+
+      A self-installing module (IDM / Avast / Yandex) needs its files, a
+      profile entry, and an external declaration on every PC. Healing the
+      tracked `extensions.settings` entry does not work: it is ENFORCE_ON_LOAD
+      in Secure Preferences, and adding/editing it without Chromium's HMAC
+      (seed embedded in brave.exe) makes PrefHashFilter delete it on start.
+
+      Adopting into <root>\Extensions instead is stable: chrome-next-mini's
+      extensions_dir (or --load-extension) loads the folder with location
+      COMMAND_LINE (8), which ExternalProviderImpl never uninstalls, and it
+      travels with the portable folder to a PC without IDM.
+
+      Removing the stale profile subkey is safe: a missing MAC for an absent
+      value resets it to absent and leaves the other MACs intact. Pinning
+      manifest.key keeps the extension ID identical after a folder move.
+    #>
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $d = Get-BofDefaults -RootDir $p.RootDir
+    if (-not $d.PortableExtensions) { return 0 }
+
+    $live = Get-BofProfileExtensionSettings -RootDir $p.RootDir
+    $vaultFile = Join-Path (Get-BofVaultDir -RootDir $p.RootDir) 'extensions.json'
+    $snap = if (Test-Path -LiteralPath $vaultFile) { Read-BofJson -Path $vaultFile } else { $null }
+    $snapSettings = Get-BofProp -InputObject $snap -Name 'settings'
+
+    $candidates = [ordered]@{}
+    foreach ($source in @($live, $snapSettings)) {
+        if (-not (Test-BofObject $source)) { continue }
+        foreach ($prop in @($source.PSObject.Properties)) {
+            $id = [string]$prop.Name
+            if ($id -notmatch '^[a-p]{32}$') { continue }
+            $entry = $prop.Value
+            if (-not (Test-BofObject $entry)) { continue }
+            $location = Get-BofProp -InputObject $entry -Name 'location'
+            $fromStore = Get-BofProp -InputObject $entry -Name 'from_webstore'
+            $isExternal = ($null -ne $location -and @(2, 3, 10) -contains [int]$location) -or ($fromStore -eq $true)
+            $inVault = Test-BofObject (Get-BofProp -InputObject $snapSettings -Name $id)
+            $droppedFromProfile = $inVault -and -not (Test-BofObject (Get-BofProp -InputObject $live -Name $id))
+            if (-not $isExternal -and -not $droppedFromProfile) { continue }
+            if (-not $candidates.Contains($id)) { $candidates[$id] = $entry }
+        }
+    }
+    if ($candidates.Count -eq 0) { return 0 }
+
+    $adoptedIds = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in $candidates.Keys) {
+        if (-not (Copy-BofExtensionToPortableDir -RootDir $p.RootDir -Id $id)) { continue }
+        $entry = $candidates[$id]
+        $manifestPath = Join-Path (Join-Path $p.ExtDir $id) 'manifest.json'
+        $manifest = Read-BofJson -Path $manifestPath
+        if (-not (Test-BofObject $manifest)) { continue }
+        if (-not (Get-BofProp -InputObject $manifest -Name 'key')) {
+            $key = Get-BofProp -InputObject (Get-BofProp -InputObject $entry -Name 'manifest') -Name 'key'
+            if (-not $key) {
+                foreach ($rootDir in @((Join-Path (Join-Path $p.ProfileDir 'Extensions') $id),
+                                       (Join-Path (Join-Path (Get-BofExtensionSnapshotDir -RootDir $p.RootDir) 'files') $id))) {
+                    if (-not (Test-Path -LiteralPath $rootDir)) { continue }
+                    $origFile = @(Get-ChildItem -LiteralPath $rootDir -Filter 'manifest.json' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+                    if ($origFile.Count -eq 0) { continue }
+                    $orig = Read-BofJson -Path $origFile[0].FullName
+                    $key = Get-BofProp -InputObject $orig -Name 'key'
+                    if ($key) { break }
+                }
+            }
+            if ($key) {
+                $null = Set-BofProp -InputObject $manifest -Name 'key' -Value ([string]$key)
+                Write-BofJsonFile -Path $manifestPath -Data $manifest -Depth 30
+            }
+        }
+        $adoptedIds.Add($id)
+    }
+
+    foreach ($file in @($p.SecurePreferences, $p.Preferences)) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        $doc = Read-BofJson -Path $file
+        $settings = Get-BofJsonPath -InputObject $doc -Path 'extensions.settings' -Default $null
+        if (-not (Test-BofObject $settings)) { continue }
+        $changed = $false
+        foreach ($id in $adoptedIds) {
+            if (Remove-BofExtensionPrefEntry -Settings $settings -Id $id) { $changed = $true }
+        }
+        if ($changed) {
+            $backup = "$file.bof-adopt-backup"
+            if (-not (Test-Path -LiteralPath $backup)) { Copy-Item -LiteralPath $file -Destination $backup -Force }
+            Write-BofJsonFile -Path $file -Data $doc -Depth 60
+        }
+    }
+    return $adoptedIds.Count
+}
+
+function Get-BofExternalExtensionDeclaredCount {
+    param([string]$RootDir)
+
+    $p = if ($RootDir) { Get-BofPath -RootDir $RootDir } else { Get-BofPathHere }
+    $onWindows = if (Test-Path Variable:\IsWindows) { [bool]$IsWindows } else { $true }
+    if (-not $onWindows) { return 0 }
+    $count = 0
+    foreach ($keyPath in @((Get-BofExternalExtensionRegistryKey), (Get-BofExternalExtensionRegistryKeyBrave))) {
+        foreach ($item in @(
+            [pscustomobject]@{ Hive = [Microsoft.Win32.RegistryHive]::CurrentUser; View = [Microsoft.Win32.RegistryView]::Default },
+            [pscustomobject]@{ Hive = [Microsoft.Win32.RegistryHive]::LocalMachine; View = [Microsoft.Win32.RegistryView]::Registry32 }
+        )) {
+            try {
+                $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($item.Hive, $item.View)
+                try {
+                    $parent = $base.OpenSubKey($keyPath, $false)
+                    if ($null -eq $parent) { continue }
+                    try {
+                        foreach ($name in @($parent.GetSubKeyNames())) {
+                            $marker = $parent.OpenSubKey($name, $false)
+                            if ($null -eq $marker) { continue }
+                            try { if ($null -ne $marker.GetValue('bof_declared')) { $count++ } } finally { $marker.Close() }
+                        }
+                    } finally { $parent.Close() }
+                } finally { $base.Close() }
+            } catch { }
+        }
+    }
+    return $count
+}
+
 function Get-BofExternalExtensionRegistryKey {
     <#
       The ONLY place a .json drop folder does not work: on Windows the folder
@@ -2269,60 +2527,62 @@ function Sync-BofExternalExtensionDeclarations {
         }
     }
 
-    $keys = @(
-        (Get-BofExternalExtensionRegistryKey)
-        (Get-BofExternalExtensionRegistryKeyBrave)
-    )
+    # external_registry_loader_win.cc opens HKLM with KEY_WOW64_32KEY (the
+    # WOW6432Node view on 64-bit Windows) and HKCU with the native view.
+    # Writing HKLM through the plain 64-bit PowerShell provider put our
+    # declaration where Chromium never reads it.
+    $targets = [System.Collections.Generic.List[object]]::new()
+    foreach ($keyPath in @((Get-BofExternalExtensionRegistryKey), (Get-BofExternalExtensionRegistryKeyBrave))) {
+        $targets.Add([pscustomobject]@{
+            Hive = [Microsoft.Win32.RegistryHive]::CurrentUser
+            View = [Microsoft.Win32.RegistryView]::Default
+            Path = $keyPath
+        })
+        $targets.Add([pscustomobject]@{
+            Hive = [Microsoft.Win32.RegistryHive]::LocalMachine
+            View = [Microsoft.Win32.RegistryView]::Registry32
+            Path = $keyPath
+        })
+    }
+    if ($WhatIf) { return 'ok' }
     $changed = 0
 
-    foreach ($keyPath in $keys) {
-        foreach ($hive in @('HKCU', 'HKLM')) {
-            $base = '{0}:\{1}' -f $hive, $keyPath
-            $ours = @()
-            if (Test-Path -LiteralPath $base) {
-                $ours = @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue |
-                          Where-Object { $_.PSChildName -like '*.bof' -or $wanted.Contains($_.PSChildName) -or $true } |
-                          ForEach-Object { $_.PSChildName })
-            }
-            if ($WhatIf) { continue }
-
-            # Withdraw the ones we previously declared and no longer want.
-            if (Test-Path -LiteralPath $base) {
-                foreach ($name in $ours) {
+    foreach ($t in $targets) {
+        try { $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($t.Hive, $t.View) } catch { continue }
+        if ($null -eq $base) { continue }
+        try {
+            $parent = $base.OpenSubKey($t.Path, $true)
+            if ($null -eq $parent) { $parent = $base.CreateSubKey($t.Path, $true) }
+            if ($null -eq $parent) { continue }
+            try {
+                foreach ($name in @($parent.GetSubKeyNames())) {
                     if ($wanted.Contains($name)) { continue }
-                    $marker = Join-Path $base $name
-                    $owned = (Get-ItemProperty -LiteralPath $marker -Name 'bof_declared' -ErrorAction SilentlyContinue)
-                    if ($null -eq $owned) { continue }
+                    $marker = $parent.OpenSubKey($name, $true)
+                    if ($null -eq $marker) { continue }
                     try {
-                        Remove-Item -LiteralPath $marker -Recurse -Force -ErrorAction Stop
+                        if ($null -ne $marker.GetValue('bof_declared')) {
+                            $parent.DeleteSubKeyTree($name, $false)
+                            $changed++
+                        }
+                    } catch { } finally { $marker.Close() }
+                }
+                foreach ($id in $wanted.Keys) {
+                    $marker = $parent.OpenSubKey($id, $true)
+                    if ($null -ne $marker -and $null -ne $marker.GetValue('update_url')) {
+                        # A real vendor install already declared it - do not touch.
+                        $marker.Close()
+                        continue
+                    }
+                    if ($null -eq $marker) { $marker = $parent.CreateSubKey($id, $true) }
+                    if ($null -eq $marker) { continue }
+                    try {
+                        $marker.SetValue('update_url', [string]$wanted[$id], [Microsoft.Win32.RegistryValueKind]::String)
+                        $marker.SetValue('bof_declared', '1', [Microsoft.Win32.RegistryValueKind]::String)
                         $changed++
-                    } catch { }
+                    } catch { } finally { $marker.Close() }
                 }
-            }
-
-            if ($wanted.Count -eq 0) { continue }
-
-            if (-not (Test-Path -LiteralPath $base)) {
-                try { New-Item -Path $base -Force -ErrorAction Stop | Out-Null } catch { continue }
-            }
-            foreach ($id in $wanted.Keys) {
-                $marker = Join-Path $base $id
-                $existing = Get-ItemProperty -LiteralPath $marker -ErrorAction SilentlyContinue
-                if ($null -ne $existing -and $existing.PSObject.Properties['update_url']) {
-                    # A real vendor install already declared it - do not touch.
-                    continue
-                }
-                try {
-                    if (-not (Test-Path -LiteralPath $marker)) { New-Item -Path $marker -Force -ErrorAction Stop | Out-Null }
-                    # update_url is what the loader reads (kRegistryExtensionUpdateUrl).
-                    Set-ItemProperty -LiteralPath $marker -Name 'update_url' -Value ([string]$wanted[$id]) -Force -ErrorAction Stop
-                    # Our ownership marker: only entries carrying it are removed
-                    # on cleanup, so a vendor entry is never deleted.
-                    Set-ItemProperty -LiteralPath $marker -Name 'bof_declared' -Value '1' -Force -ErrorAction Stop
-                    $changed++
-                } catch { }
-            }
-        }
+            } finally { $parent.Close() }
+        } catch { } finally { $base.Close() }
     }
 
     if ($changed -eq 0) { return 'ok' }

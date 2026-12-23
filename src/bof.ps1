@@ -207,17 +207,7 @@ function Show-BofStatus {
     Write-Host ("   on disk        {0}  registered {1}" -f $exState.OnDiskCount, $exState.RegisteredCount) -ForegroundColor Gray
     # Registry declarations: on Windows the folder loader is compiled out, so
     # this is the only thing that keeps a self-installing module alive.
-    $declCount = 0
-    foreach ($keyPath in @((Get-BofExternalExtensionRegistryKey), (Get-BofExternalExtensionRegistryKeyBrave))) {
-        foreach ($hive in @('HKCU', 'HKLM')) {
-            $base = '{0}:\{1}' -f $hive, $keyPath
-            if (-not (Test-Path -LiteralPath $base)) { continue }
-            foreach ($child in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue)) {
-                $owner = Get-ItemProperty -LiteralPath $child.PSPath -Name 'bof_declared' -ErrorAction SilentlyContinue
-                if ($null -ne $owner) { $declCount++ }
-            }
-        }
-    }
+    $declCount = Get-BofExternalExtensionDeclaredCount -RootDir $P.RootDir
     Write-Host ("   declared       {0}  (registry, for self-installing modules)" -f $declCount) -ForegroundColor Gray
     # The watcher is a background powershell.exe that outlives the launcher, so
     # "why is something still holding this folder?" has to be answerable here.
@@ -500,6 +490,7 @@ function Invoke-BofPostExitRepair {
     try {
         $null = Wait-BofBrowserGone -BrowserPid $BrowserPid
         $null = Repair-BofExtensionRegistry -RootDir $P.RootDir
+        $null = Sync-BofPortableExtensionAdoption -RootDir $P.RootDir
         $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
         $null = Sync-BofExternalExtensionDeclarations -RootDir $P.RootDir
         $null = Save-BofCryptKeyVault -RootDir $P.RootDir
@@ -524,12 +515,14 @@ function Invoke-BofFixExtensions {
 
     $before = Get-BofExtensionState -RootDir $P.RootDir
     $result = Repair-BofExtensionRegistry -RootDir $P.RootDir
+    $adopted = Sync-BofPortableExtensionAdoption -RootDir $P.RootDir
     $null = Save-BofExtensionSnapshot -RootDir $P.RootDir
     $decl = Sync-BofExternalExtensionDeclarations -RootDir $P.RootDir
     $after = Get-BofExtensionState -RootDir $P.RootDir
 
     Write-Host ("   on disk  {0} -> {1}" -f $before.OnDiskCount, $after.OnDiskCount) -ForegroundColor Gray
     Write-Host ("   registry {0} -> {1}" -f $before.RegisteredCount, $after.RegisteredCount) -ForegroundColor Gray
+    Write-Host ("   adopted       {0}  (copied into Extensions\ for chrome-next-mini)" -f $adopted) -ForegroundColor Gray
     Write-Host ("   declared {0}" -f $(switch ($decl) {
         'written'  { 'yes (registry - they survive the next start)' }
         'cleaned'  { 'withdrawn (no self-installed extension left to declare)' }

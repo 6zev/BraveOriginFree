@@ -396,6 +396,7 @@ switch ($Mode) {
             RestoreOnStartupURLs          = @($d.PinnedTabs) + @($d.RestoreOnStartupUrls | Where-Object { $_ })
             ExtensionInstallForcelist     = @($d.Extensions | Where-Object { $_ })
             BlockExternalExtensions       = [bool]$d.BlockThirdPartyExtensions
+            ApplicationBoundEncryptionEnabled = 0
             MetricsReportingEnabled       = $false
             BackgroundModeEnabled         = $false
         }

@@ -501,6 +501,54 @@ try {
         Check (-not (Test-Path -LiteralPath ('HKCU:\{0}\{1}' -f $keyGoogle, $internalId))) 'internal (location 1) extension is NOT declared' 'declared an internal one'
     }
 
+    # --- 12. Secure Preferences + portable extension adoption --------------
+    # Chromium keeps extensions.settings (ENFORCE_ON_LOAD) in Secure
+    # Preferences; writing only Preferences is ignored once it exists, and
+    # adding an entry without Chromium's HMAC makes PrefHashFilter delete it.
+    $secRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+    $secProf = Join-Path (Join-Path $secRoot 'data') 'Default'
+    New-Item -ItemType Directory -Path $secProf -Force | Out-Null
+    $idmExtId = 'ngpampappnmepgilojfohadhhmbhlaek'
+    $keyB64 = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A'
+    $secJson = '{"extensions":{"settings":{"' + $idmExtId + '":{"location":3,"from_webstore":false,"manifest":{"key":"' + $keyB64 + '"}},"abcdefghijklmnopabcdefghijklmnop":{"location":1,"state":1}}},"protection":{"macs":{}}}'
+    [System.IO.File]::WriteAllText((Join-Path $secProf 'Secure Preferences'), $secJson, $enc)
+    [System.IO.File]::WriteAllText((Join-Path $secProf 'Preferences'), '{"extensions":{"settings":{}}}', $enc)
+    $idmVer = Join-Path (Join-Path (Join-Path $secProf 'Extensions') $idmExtId) '1.0'
+    New-Item -ItemType Directory -Path $idmVer -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $idmVer 'manifest.json'), '{"name":"IDM Integration","version":"1.0"}', $enc)
+
+    $merged = Get-BofProfileExtensionSettings -RootDir $secRoot
+    Check ($null -ne (Get-BofProp -InputObject $merged -Name $idmExtId)) 'Secure Preferences extensions.settings is read' 'ignored Secure Preferences'
+    $adoptedCount = Sync-BofPortableExtensionAdoption -RootDir $secRoot
+    Check ($adoptedCount -eq 1) 'self-installing extension adopted into Extensions\' ('got ' + $adoptedCount)
+    $portableManifest = Join-Path (Join-Path (Join-Path $secRoot 'Extensions') $idmExtId) 'manifest.json'
+    Check (Test-Path -LiteralPath $portableManifest) 'adopted extension has flat manifest.json' 'no portable manifest'
+    $adoptedManifest = Read-BofJson -Path $portableManifest
+    Check ((Get-BofProp -InputObject $adoptedManifest -Name 'key') -eq $keyB64) 'manifest.key pinned for a stable ID across machines' 'key not injected'
+    $secAfter = Read-BofJson -Path (Join-Path $secProf 'Secure Preferences')
+    $secSettings = Get-BofJsonPath -InputObject $secAfter -Path 'extensions.settings'
+    Check ($null -eq (Get-BofProp -InputObject $secSettings -Name $idmExtId)) 'stale profile entry removed (safe MAC removal)' 'entry still present'
+    Check ($null -ne (Get-BofProp -InputObject $secSettings -Name 'abcdefghijklmnopabcdefghijklmnop')) 'internal extension left untouched' 'internal entry removed'
+    Check (Test-Path -LiteralPath ((Join-Path $secProf 'Secure Preferences') + '.bof-adopt-backup')) 'adoption kept a backup' 'no backup'
+
+    # Negative guard: turning the switch off must stop adoption.
+    $offRoot = Join-Path $tmpRoot ([guid]::NewGuid().ToString('n').Substring(0, 6))
+    $offProf = Join-Path (Join-Path $offRoot 'data') 'Default'
+    $offCfg = Join-Path $offRoot 'config'
+    New-Item -ItemType Directory -Path $offProf -Force | Out-Null
+    New-Item -ItemType Directory -Path $offCfg -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $offCfg 'defaults.json'), '{"AdoptExternalExtensions": false}', $enc)
+    [System.IO.File]::WriteAllText((Join-Path $offProf 'Secure Preferences'), ('{"extensions":{"settings":{"' + $idmExtId + '":{"location":3}}}}'), $enc)
+    Check ((Sync-BofPortableExtensionAdoption -RootDir $offRoot) -eq 0) 'AdoptExternalExtensions=false disables adoption' 'ignored the switch'
+
+    # Key rotation on another PC can wipe Secure Preferences and extensions
+    # via kEncryptedPrefHashing (crbug.com/575543754).
+    $flags = Get-BofFlags -RootDir $secRoot
+    $iniFlags = Get-BofFlags -RootDir $secRoot -ForLoader
+    Check ($flags -match '--disable-features=[^"]*EncryptedPrefHashing') 'launch flags disable EncryptedPrefHashing' 'flag missing'
+    Check ($iniFlags -match '--disable-features=[^"]*EncryptedPrefHashing') 'ini flags disable EncryptedPrefHashing' 'flag missing'
+    Check ((Get-BofExternalExtensionDeclaredCount -RootDir $secRoot) -ge 0) 'declared count returns cleanly' 'threw'
+
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

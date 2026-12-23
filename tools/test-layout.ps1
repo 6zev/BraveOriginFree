@@ -210,18 +210,26 @@ if (Test-Path -LiteralPath $wfPath) {
 
 # ---- 12. app-bound cookie encryption must be turned off ------------------
 # A portable profile fails GetAppBoundEncryptionSupportLevel() (needs a system
-# install AND the default user-data dir). The danger is not "it stays off":
-# when the stored app-bound key fails validation Chromium calls
-# ClearPref(kAppBoundEncryptedKeyPrefName) and re-mints, which invalidates
-# every cookie sealed with the old key -> all sessions drop at once ("Google
-# keeps logging me out"). ApplicationBoundEncryptionEnabled=0 makes that
-# function return kDisabledByPolicy first.
+# install AND the default user-data dir, checked before the policy). The
+# danger is not "it stays off": when the stored app-bound key fails validation
+# Chromium calls ClearPref(kAppBoundEncryptedKeyPrefName) and re-mints, which
+# invalidates every cookie sealed with the old key -> all sessions drop at once
+# ("Google keeps logging me out"). ApplicationBoundEncryptionEnabled=0 also
+# forces GetAppBoundEncryptionSupportLevel() to return kDisabledByPolicy.
 $polText = Get-RawText (Join-Path $root 'src\policies.ps1')
 Check ($polText -match 'ApplicationBoundEncryptionEnabled') 'policies.ps1 writes ApplicationBoundEncryptionEnabled' 'app-bound policy missing'
 Check ($polText -match "'ApplicationBoundEncryptionEnabled'") 'the policy is in OWNED_VALUES (so -Mode off removes it)' 'not owned'
 Check ($commonText -match 'DisableAppBoundEncryption') 'src\common.ps1 exposes the switch' 'switch missing'
 Check ($defaultsText -match 'DisableAppBoundEncryption') 'config\defaults.json exposes the switch' 'not in config'
 Check ($polText -match "SetValue\('ApplicationBoundEncryptionEnabled', 0, 'DWord'\)") 'the policy is written as DWord 0 (disabled)' 'wrong value type'
+Check ($commonText -match 'Invoke-BofAppBoundPolicy') 'launch applies the app-bound policy automatically, not only via Policies.bat' 'policy not applied at launch'
+# M146+ EncryptedPrefHashing signs tracked prefs with os_crypt; key rotation on
+# another PC can wipe Secure Preferences and extensions (crbug.com/575543754).
+Check ($commonText -match "'EncryptedPrefHashing'") 'EncryptedPrefHashing disabled in the flag set' 'key-rotation pref wipe unguarded'
+# extensions.settings is a tracked pref in Secure Preferences on Windows.
+Check ($commonText -match 'function Get-BofProfileExtensionSettings') 'extension settings read from Secure Preferences too' 'still only reads Preferences'
+Check ($commonText -match 'Sync-BofPortableExtensionAdoption') 'self-installing extensions adopted into Extensions\' 'no adoption path'
+Check ($commonText -match 'RegistryView\]::Registry32') 'HKLM external-extension declarations use the 32-bit view' 'wrong HKLM registry view'
 
 # ---- 13. external-extension declarations go to the REGISTRY --------------
 # On Windows the folder provider is compiled out

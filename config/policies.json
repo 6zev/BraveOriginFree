@@ -19,6 +19,7 @@
 
       "ExtensionInstallForcelist": [],
       "BlockExternalExtensions": false,
+      "ApplicationBoundEncryptionEnabled": 0,
 
       "MetricsReportingEnabled": false,
       "BackgroundModeEnabled": false
